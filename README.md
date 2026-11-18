@@ -38,10 +38,13 @@ Upgrading from v1 keeps your settings (Wi-Fi, PPPoE, password). Take a **Setting
 | Step | When | Action |
 |---|---|---|
 | 1 | Internet down < 3 min | Nothing. Short blips are ignored. |
-| 2 | Down 3 min | Restart the WAN connection, up to 2 tries 90 s apart. |
+| 2 | Down 3 min, **Wi-Fi uplink** (AP-Client) | Try 1: re-associate with the ISP Wi-Fi. Try 2: restart WAN. Try 3: restart Wi-Fi. 90 s apart. |
+| 2 | Down 3 min, **wired WAN** | Restart the WAN connection, up to 2 tries 90 s apart. |
 | 3 | Still down | Reboot the router. |
 | 4 | Still down after a reboot | Each next reboot waits longer (+5, +10, +20, max +30 min). |
 | — | Stable 10 min | Backoff resets. |
+
+**Why the Wi-Fi steps:** when the router uses an ISP Wi-Fi as its uplink, the link can get stuck after running for a long time. The router still says "connected" but no data flows, and restarting only the WAN connection does not help. Re-associating or restarting Wi-Fi does, the same as re-selecting the WPA setting by hand, so the watchdog now does it for you before it falls back to a reboot.
 
 Settings are nvram keys, e.g. `nvram set wd_fail_time=300 && nvram commit`:
 `wd_enable`, `wd_fail_time`, `wd_wan_retries`, `wd_wan_wait`, `wd_backoff_base`, `wd_backoff_max`, `wd_stable_time`, `wd_boot_grace`.
