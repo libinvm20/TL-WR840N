@@ -38,7 +38,9 @@ jobs:
           cd src
           echo "Applying ../$PATCH_FILE"
           git apply --whitespace=nowarn "../$PATCH_FILE"
-          chmod +x trunk/user/scripts/wan_watchdog.sh trunk/user/scripts/devusage.sh
+          git apply --whitespace=nowarn "../patches/0002-smart-wifi-speed-failover.patch"
+          chmod +x trunk/user/scripts/wan_watchdog.sh trunk/user/scripts/devusage.sh trunk/user/scripts/smart_wifi_failover.sh
+          sh -n trunk/user/scripts/smart_wifi_failover.sh
 
       - name: Configure (English only, IPSet off)
         run: |
@@ -86,7 +88,7 @@ jobs:
       - name: Check Libin features are inside the image
         run: |
           R=src/trunk/romfs
-          for f in usr/bin/devusage usr/bin/wan_watchdog.sh www/Advanced_DeviceUsage_Content.asp www/device_usage_data.asp www/login.html; do
+          for f in usr/bin/devusage usr/bin/wan_watchdog.sh usr/bin/smart_wifi_failover.sh www/Smart_WiFi_Failover.asp www/Advanced_DeviceUsage_Content.asp www/device_usage_data.asp www/login.html; do
             [ -e "$R/$f" ] && echo "OK  /$f" || echo "::warning::MISSING /$f in image"
           done
 

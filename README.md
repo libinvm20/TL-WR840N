@@ -49,6 +49,18 @@ Upgrading from v1 keeps your settings (Wi-Fi, PPPoE, password). Take a **Setting
 Settings are nvram keys, e.g. `nvram set wd_fail_time=300 && nvram commit`:
 `wd_enable`, `wd_fail_time`, `wd_wan_retries`, `wd_wan_wait`, `wd_backoff_base`, `wd_backoff_max`, `wd_stable_time`, `wd_boot_grace`.
 
+## Smart Wi-Fi Speed Failover
+
+Open `http://192.168.0.1/Smart_WiFi_Failover.asp` after signing in to configure up to **two backup Wi-Fi networks** for the WISP uplink.
+
+- The settings page saves its `swf_*` fields through Padavan's 2.4 GHz `WLANConfig11b` service table, so the backup profiles and threshold persist in NVRAM. The router downloads a small test file and measures actual throughput in **bytes per second**. ICMP ping success alone does not mark a slow connection as healthy. The result measures the path to the configured test server, so choose a reliable nearby HTTP test file if you want a different destination path measured.
+- Default switch threshold: **1.0 MB/s (8 Mbps)**. Selectable thresholds range from 1.0 to 2.9 MB/s.
+- Default trigger: three consecutive low-speed probes, 120 seconds apart. The router checks each configured backup by throughput before keeping it.
+- When running on a backup, the original primary profile is also tested as a recovery candidate after repeated low-speed samples. If no alternative meets the threshold, the router restores the profile that was active before that switch attempt.
+- The probe file is written to RAM only. It requests the first 256 KiB of a 1 MiB HTTP test file using a Range request; if the server ignores Range, it may transfer the full 1 MiB. At the default 120-second interval, that is about 180 MiB/day when Range is honoured, or up to 720 MiB/day if not. Choose a longer interval on metered connections. Saved Wi-Fi credentials are stored in router NVRAM, so protect the router admin account.
+
+**Single-radio limitation:** this router has one 2.4 GHz radio. When it associates with a backup AP on a different channel, the router's own Wi-Fi clients may briefly disconnect while the radio changes channel. This cannot be eliminated in software on this hardware. WPA/WPA2-Personal (AES/TKIP) and open networks are supported by the backup profile fields.
+
 ## Device Usage
 
 **Network Traffic → Device Usage** (the fifth tab, next to Real Time, Last 24 Hours, Daily and Monthly) shows the internet traffic of every device on your network, live:
