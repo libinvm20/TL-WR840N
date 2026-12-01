@@ -51,7 +51,7 @@ Settings are nvram keys, e.g. `nvram set wd_fail_time=300 && nvram commit`:
 
 ## Device Usage
 
-**Advanced Settings → Customization → Device Usage** shows the internet traffic of every device on your network, live:
+**Network Traffic → Device Usage** (the fifth tab, next to Real Time, Last 24 Hours, Daily and Monthly) shows the internet traffic of every device on your network, live:
 
 - **Download ↓ and Upload ↑** for each device, updated every 5 seconds, with small bars to compare devices.
 - **Total down and total up** since the router started.
