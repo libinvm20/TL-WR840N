@@ -775,241 +775,6 @@ index 01026ca..49b9637 100755
  #CONFIG_FIRMWARE_INCLUDE_LANG_SV=y
  #CONFIG_FIRMWARE_INCLUDE_LANG_UK=y
  
-diff --git a/trunk/user/rc/rc.c b/trunk/user/rc/rc.c
-index e625a8d..7e47b3a 100644
---- a/trunk/user/rc/rc.c
-+++ b/trunk/user/rc/rc.c
-@@ -228,6 +228,10 @@ init_gpio_leds_buttons(void)
- #if defined (CONFIG_RALINK_MT7628) && (BOARD_GPIO_LED_WAN == 43)
- 	cpu_gpio_mode_set_bit(34, 1); // change GPIO Mode for P0_LED_AN
- 	cpu_gpio_mode_set_bit(50, 1); // change GPIO Mode for P0_LED_KN
-+#endif
-+#if defined (CONFIG_RALINK_MT7628) && (BOARD_GPIO_LED_WAN == 41)
-+	cpu_gpio_mode_set_bit(38, 1); // change GPIO Mode for P2_LED_AN
-+	cpu_gpio_mode_set_bit(54, 1); // change GPIO Mode for P2_LED_KN
- #endif
- 	cpu_gpio_set_pin_direction(BOARD_GPIO_LED_WAN, 1);
- #if defined (BOARD_GPIO_LED_WAN_INVERTED)
-@@ -919,6 +923,8 @@ init_router(void)
- 	// system ready
- 	system("/etc/storage/started_script.sh &");
- 	system("/usr/bin/autostart.sh &");
-+	system("/usr/bin/wan_watchdog.sh &");
-+	system("/usr/bin/devusage daemon &");
- }
- 
- /*
-diff --git a/trunk/user/scripts/Makefile b/trunk/user/scripts/Makefile
-index 61c347d..ca31337 100755
---- a/trunk/user/scripts/Makefile
-+++ b/trunk/user/scripts/Makefile
-@@ -9,6 +9,8 @@ romfs:
- 	$(ROMFSINST) /sbin/dev_init.sh
- 	$(ROMFSINST) /sbin/reset_ss.sh
- 	$(ROMFSINST) /sbin/mtd_storage.sh
-+	$(ROMFSINST) -p +x $(THISDIR)/wan_watchdog.sh /usr/bin/wan_watchdog.sh
-+	$(ROMFSINST) -p +x $(THISDIR)/devusage.sh /usr/bin/devusage
- #	$(ROMFSINST) -p +x $(THISDIR)/autostart.sh /usr/bin/autostart.sh
- ifeq ($(STORAGE_ENABLED),y)
- 	$(ROMFSINST) /sbin/automount.sh
-diff --git a/trunk/user/scripts/devusage.sh b/trunk/user/scripts/devusage.sh
-new file mode 100755
-index 0000000..229158b
---- /dev/null
-+++ b/trunk/user/scripts/devusage.sh
-@@ -0,0 +1,183 @@
-+#!/bin/sh
-+#
-+# Device Usage - live internet traffic per device, by Libin
-+#
-+# Reads the connection table (conntrack) every few seconds and adds up the
-+# bytes each LAN device sent (upload) and received (download). Offloaded
-+# (Shortcut-FE) traffic is counted too, so routing speed is not affected.
-+#
-+# Result file for the web pages: /tmp/devusage.txt
-+#   first line : #wan|wan_ip|connected_seconds|down_bps|up_bps
-+#   then       : ip|mac|name|down_bps|up_bps|down_total_bytes|up_total_bytes
-+#
-+# nvram keys:  du_enable (1 = on, 0 = off)
-+# Totals count from the last boot.
-+
-+TAG=devusage
-+STATE=/tmp/devusage
-+OUT=/tmp/devusage.txt
-+PIDFILE=/var/run/devusage.pid
-+LAN=br0
-+CT=/proc/net/nf_conntrack
-+POLL=5
-+NICE=""
-+command -v nice >/dev/null 2>&1 && NICE="nice -n 10"
-+
-+log() { logger -t "$TAG" "$*"; }
-+
-+# uptime in hundredths of a second, without starting another process
-+cs() { read up _ < /proc/uptime; f="${up#*.}"; [ "${f%"${f#?}"}" = 0 ] && f="${f#0}"; CS=$(( ${up%.*} * 100 + ${f:-0} )); }
-+
-+run_once() {	# $1 = lan ip/prefix, $2 = wan ip, $3 = wan0_uptime stamp
-+	$NICE awk -v lanc="$1" -v wanip="$2" -v wanstamp="$3" -v st="$STATE" -v out="$OUT" -v lan="$LAN" '
-+	function ip2n(ip,   a) { split(ip, a, "."); return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4] }
-+	function inlan(ip) { if (ip in memo) return memo[ip]; return memo[ip] = (int(ip2n(ip) / blk) == int(lann / blk)) }
-+	BEGIN {
-+		split(lanc, lc, "/"); routerip = lc[1]; plen = lc[2] + 0
-+		blk = 1; for (i = 0; i < 32 - plen; i++) blk *= 2
-+		lann = ip2n(routerip)
-+		if ((getline line < "/proc/uptime") > 0) { split(line, u, " "); now = u[1] + 0 }
-+		close("/proc/uptime")
-+		# previous sample time
-+		pts = 0; if ((getline line < (st "/ts")) > 0) pts = line + 0; close(st "/ts")
-+		dt = now - pts; seeded = (pts > 0 && dt > 0.5)
-+		# previous flow counters
-+		while ((getline line < (st "/flows")) > 0) { split(line, f, " "); pu[f[1]] = f[2] + 0; pd[f[1]] = f[3] + 0; hasprev[f[1]] = 1 }
-+		close(st "/flows")
-+		# totals and smoothed rates: ip tu td ru rd
-+		while ((getline line < (st "/totals")) > 0) { split(line, t, " "); tu[t[1]] = t[2] + 0; td[t[1]] = t[3] + 0; ru[t[1]] = t[4] + 0; rd[t[1]] = t[5] + 0; known[t[1]] = 1 }
-+		close(st "/totals")
-+		# who is connected: ip -> mac, name
-+		while ((getline line < "/proc/net/arp") > 0) {
-+			split(line, a, " ")
-+			if (a[6] == lan && a[3] == "0x2") { mac[a[1]] = tolower(a[4]); known[a[1]] = 1 }
-+		}
-+		close("/proc/net/arp")
-+		while ((getline line < "/tmp/dnsmasq.leases") > 0) {
-+			split(line, l, " ")
-+			if (l[4] != "" && l[4] != "*") nm[l[3]] = l[4]
-+		}
-+		close("/tmp/dnsmasq.leases")
-+		# WAN interface (default route) byte counters
-+		wif = ""
-+		while ((getline line < "/proc/net/route") > 0) { split(line, r, "\t"); if (r[2] == "00000000" && r[1] != "Iface") { wif = r[1]; break } }
-+		close("/proc/net/route")
-+		wrx = wtx = 0
-+		if (wif != "") {
-+			if ((getline line < ("/sys/class/net/" wif "/statistics/rx_bytes")) > 0) wrx = line + 0
-+			close("/sys/class/net/" wif "/statistics/rx_bytes")
-+			if ((getline line < ("/sys/class/net/" wif "/statistics/tx_bytes")) > 0) wtx = line + 0
-+			close("/sys/class/net/" wif "/statistics/tx_bytes")
-+		}
-+		prx = ptx = prd = pru = 0
-+		if ((getline line < (st "/wan")) > 0) { split(line, w, " "); prx = w[1] + 0; ptx = w[2] + 0; prd = w[3] + 0; pru = w[4] + 0 }
-+		close(st "/wan")
-+		fl = st "/flows.new"; printf "" > fl
-+	}
-+	$1 == "ipv4" {
-+		ns = nd = nb = 0; sp = dp = idv = ""
-+		# fast path: tcp/udp/icmp lines have a fixed layout (see nf_conntrack_standalone.c)
-+		j = ($3 == "tcp" || $3 == "udp") ? 4 : (($3 == "icmp") ? 5 : 0)
-+		if (j) {
-+			i0 = ($6 ~ /^src=/) ? 6 : 7
-+			bi = i0 + j + 1
-+			if ($bi !~ /^bytes=/) next
-+			i2 = bi + 1
-+			if ($i2 == "[UNREPLIED]") i2++
-+			bj = i2 + j + 1
-+			if ($i2 !~ /^src=/ || $bj !~ /^bytes=/) next
-+			s1 = substr($i0, 5); d1 = substr($(i0 + 1), 5); s2 = substr($i2, 5)
-+			sp = $(i0 + 2); dp = $(i0 + 3); idv = (j == 5) ? $(i0 + 4) : ""
-+			b1 = substr($bi, 7) + 0; b2 = substr($bj, 7) + 0
-+			ns = 2; nb = 2
-+		} else for (i = 4; i <= NF; i++) {
-+			x = $i
-+			if (x ~ /^src=/) { if (ns == 0) s1 = substr(x, 5); else if (ns == 1) s2 = substr(x, 5); ns++ }
-+			else if (x ~ /^dst=/) { if (nd == 0) d1 = substr(x, 5); nd++ }
-+			else if (x ~ /^sport=/) { if (sp == "") sp = substr(x, 7) }
-+			else if (x ~ /^dport=/) { if (dp == "") dp = substr(x, 7) }
-+			else if (x ~ /^id=/) { if (idv == "") idv = substr(x, 4) }
-+			else if (x ~ /^bytes=/) { if (nb == 0) b1 = substr(x, 7) + 0; else if (nb == 1) b2 = substr(x, 7) + 0; nb++ }
-+		}
-+		if (nb < 2 || ns < 2) next
-+		if (inlan(s1)) { if (inlan(d1)) next; dev = s1; up = b1; down = b2 }
-+		else if (inlan(s2)) { dev = s2; down = b1; up = b2 }
-+		else next
-+		if (dev == routerip) next
-+		key = $3 "," s1 "," d1 "," sp "," dp "," idv
-+		print key, up, down >> fl
-+		if (!seeded) next
-+		if (key in hasprev) { du = up - pu[key]; dd = down - pd[key]; if (du < 0) du = up; if (dd < 0) dd = down }
-+		else { du = up; dd = down }
-+		gu[dev] += du; gd[dev] += dd; known[dev] = 1
-+	}
-+	END {
-+		close(fl)
-+		tf = st "/totals.new"; of = out ".tmp"; printf "" > tf; printf "" > of
-+		wd = prd; wu = pru
-+		if (seeded && prx > 0 && wrx >= prx && wtx >= ptx) {
-+			wd = (prd + (wrx - prx) * 8 / dt) / 2; wu = (pru + (wtx - ptx) * 8 / dt) / 2
-+			if (wd < 500) wd = 0
-+			if (wu < 500) wu = 0
-+		}
-+		printf "%s %.0f %.0f %.0f %.0f\n", "", wrx, wtx, wd, wu > (st "/wan"); close(st "/wan")
-+		printf "#wan|%s|%.0f|%.0f|%.0f\n", wanip, (wanstamp > 0 && now > wanstamp) ? now - wanstamp : 0, wd, wu >> of
-+		for (ip in known) {
-+			if (seeded) {
-+				ir = gu[ip] * 8 / dt; id = gd[ip] * 8 / dt
-+				ru[ip] = (ir + ru[ip]) / 2; rd[ip] = (id + rd[ip]) / 2
-+				if (ru[ip] < 500) ru[ip] = 0
-+				if (rd[ip] < 500) rd[ip] = 0
-+				tu[ip] += gu[ip]; td[ip] += gd[ip]
-+			}
-+			if (ip in mac || tu[ip] + td[ip] > 0)
-+				printf "%s|%s|%s|%.0f|%.0f|%.0f|%.0f\n", ip, mac[ip], (ip in nm) ? nm[ip] : "-", rd[ip], ru[ip], td[ip], tu[ip] >> of
-+			printf "%s %.0f %.0f %.0f %.0f\n", ip, tu[ip], td[ip], ru[ip], rd[ip] >> tf
-+		}
-+		close(tf); close(of)
-+		print now > (st "/ts"); close(st "/ts")
-+	}' $CT
-+	mv "$STATE/flows.new" "$STATE/flows" 2>/dev/null
-+	mv "$STATE/totals.new" "$STATE/totals" 2>/dev/null
-+	mv "$OUT.tmp" "$OUT" 2>/dev/null
-+}
-+
-+case "$1" in
-+daemon)
-+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then exit 0; fi
-+	echo $$ > "$PIDFILE"
-+	mkdir -p "$STATE"; rm -f "$STATE"/*
-+	sleep 40
-+	c=0; en=1; lc=""; wanip=""; wanstamp=0
-+	while :; do
-+		if [ $((c % 6)) -eq 0 ]; then	# slow-changing values, refreshed about every 30 s
-+			en="$(nvram get du_enable)"
-+			lc="$(ip -4 addr show dev $LAN 2>/dev/null | awk '/inet /{print $2; exit}')"
-+			wanstamp="$(nvram get wan0_uptime)"
-+			wif="$(awk '$2=="00000000" && $1!="Iface"{print $1; exit}' /proc/net/route 2>/dev/null)"
-+			wanip=""
-+			[ -n "$wif" ] && wanip="$(ip -4 addr show dev "$wif" 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
-+			[ "$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)" = "1" ] || echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null
-+		fi
-+		c=$((c + 1))
-+		if [ "$en" = "0" ]; then
-+			rm -f "$OUT" "$STATE"/*
-+			sleep 10; continue
-+		fi
-+		w=$POLL
-+		if [ -n "$lc" ] && [ -r "$CT" ]; then
-+			cs; t0=$CS
-+			run_once "$lc" "$wanip" "${wanstamp:-0}"
-+			cs
-+			# keep the work under about 5 % of the time: sleep at least 19x the run time
-+			w=$(( (CS - t0) * 19 / 100 ))
-+			[ $w -lt $POLL ] && w=$POLL
-+			[ $w -gt 30 ] && w=30
-+		fi
-+		sleep $w
-+	done
-+	;;
-+*)
-+	[ -r "$OUT" ] && cat "$OUT" || echo "no data yet (Device Usage starts about 40 s after boot)"
-+	;;
-+esac
-diff --git a/trunk/user/www/dict/EN.footer b/trunk/user/www/dict/EN.footer
-index d334383..fca6320 100755
---- a/trunk/user/www/dict/EN.footer
-+++ b/trunk/user/www/dict/EN.footer
-@@ -1857,3 +1857,4 @@ VPNC_RNet_List=List of remote IP addresses/subnets behind the VPN server
- Connecting=Connecting
- ZapretAllowedClients=List of allowed client IP addresses
- ZapretWORestrictions=Without restrictions
-+menu5_10_4=Device Usage
 diff --git a/trunk/user/www/n56u_ribbon_fixed/device_usage_data.asp b/trunk/user/www/n56u_ribbon_fixed/device_usage_data.asp
 new file mode 100644
 index 0000000..44c7f8a
@@ -1017,61 +782,6 @@ index 0000000..44c7f8a
 +++ b/trunk/user/www/n56u_ribbon_fixed/device_usage_data.asp
 @@ -0,0 +1 @@
 +<% nvram_dump("devusage.txt",""); %>
-diff --git a/trunk/user/shared/defaults.c b/trunk/user/shared/defaults.c
-index 245d70b..ae1562f 100644
---- a/trunk/user/shared/defaults.c
-+++ b/trunk/user/shared/defaults.c
-@@ -57,7 +57,7 @@ struct nvram_pair router_defaults[] = {
- 	{ "lan_dns_x", "1" },			/* LAN DNS [static|dhcp] */
- 	{ "lan_dns1", "" },			/* LAN DNS1 */
- 	{ "lan_dns2", "" },			/* LAN DNS2 */
--	{ "lan_domain", "" },			/* LAN domain name */
-+	{ "lan_domain", "lan" },		/* LAN domain name (router is libin.lan) */
- 	{ "lan_stp", "1" },			/* LAN spanning tree protocol */
- 
- 	/* WAN H/W parameters */
-@@ -383,7 +383,7 @@ struct nvram_pair router_defaults[] = {
- 	{ "st_max_user", "10" },
- 	{ "apps_dms", "0" },
- 	{ "sh_num", "0" },
--	{ "computer_name", BOARD_NAME },
-+	{ "computer_name", "libin" },		/* host name: http://libin.lan */
- 	{ "pcache_reclaim", "2" },
- 	{ "usb3_disable", "0" },
- 	{ "u2ec_enable", "1" },
-@@ -589,7 +589,22 @@ struct nvram_pair router_defaults[] = {
- 	{ "controlrate_multicast", "0" },
- 	{ "controlrate_broadcast", "10" },
- 
--	{ "di_poll_mode", "0" },
-+	{ "di_poll_mode", "1" },
-+
-+	/* Smart WAN Watchdog (/usr/bin/wan_watchdog.sh) */
-+	{ "wd_enable", "1" },
-+	{ "wd_fail_time", "180" },
-+	{ "wd_wan_retries", "2" },
-+	{ "wd_wan_wait", "90" },
-+	{ "wd_backoff_base", "300" },
-+	{ "wd_backoff_max", "1800" },
-+	{ "wd_stable_time", "600" },
-+	{ "wd_boot_grace", "120" },
-+	{ "wd_reboots", "0" },
-+
-+	/* Device Usage (/usr/bin/devusage) */
-+	{ "du_enable", "1" },
-+
- 	{ "di_timeout", "3" },
- 	{ "di_time_done", "55" },
- 	{ "di_time_fail", "5" },
-@@ -696,7 +711,7 @@ struct nvram_pair router_defaults[] = {
- 	{ "fn2_action_short", "0" },
- 	{ "fn2_action_long", "0" },
- #endif
--	{ "watchdog_cpu", "0" },
-+	{ "watchdog_cpu", "1" },
- 	{ "front_led_all", "1" },
- 	{ "front_led_wan", "2" },
- #if defined (BOARD_GPIO_LED_WAN) && defined (BOARD_GPIO_LED_WAN_PHY)
 diff --git a/trunk/user/www/n56u_ribbon_fixed/index.asp b/trunk/user/www/n56u_ribbon_fixed/index.asp
 index f0241f1..5e4b6f8 100755
 --- a/trunk/user/www/n56u_ribbon_fixed/index.asp
@@ -2065,8 +1775,993 @@ index 86c41be..fc1812c 100755
                                          </ul>
                                      </div>
  
+diff --git a/trunk/user/httpd/variables.c b/trunk/user/httpd/variables.c
+index 0ce398f..0fe1862 100755
+--- a/trunk/user/httpd/variables.c
++++ b/trunk/user/httpd/variables.c
+@@ -153,6 +153,37 @@
+ 			{"modem_mtu", "", NULL, EVM_RESTART_MODEM},
+ 			{"modem_zcd", "", NULL, FALSE},
+ 			{"di_poll_mode", "", NULL, EVM_RESTART_DI},
++			/* Link Guard (Libin build); linkguard applies changes itself */
++			{"sg_enable", "", NULL, FALSE},
++			{"sg_switch", "", NULL, FALSE},
++			{"sg_min", "", NULL, FALSE},
++			{"sg_interval", "", NULL, FALSE},
++			{"sg_url", "", NULL, FALSE},
++			{"sg_test_now", "", NULL, FALSE},
++			{"sg_p1_ssid", "", NULL, FALSE},
++			{"sg_p1_auth", "", NULL, FALSE},
++			{"sg_p1_wpa", "", NULL, FALSE},
++			{"sg_p1_crypto", "", NULL, FALSE},
++			{"sg_p1_psk", "", NULL, FALSE},
++			{"sg_p1_ch", "", NULL, FALSE},
++			{"sg_p2_ssid", "", NULL, FALSE},
++			{"sg_p2_auth", "", NULL, FALSE},
++			{"sg_p2_wpa", "", NULL, FALSE},
++			{"sg_p2_crypto", "", NULL, FALSE},
++			{"sg_p2_psk", "", NULL, FALSE},
++			{"sg_p2_ch", "", NULL, FALSE},
++			{"sg_p3_ssid", "", NULL, FALSE},
++			{"sg_p3_auth", "", NULL, FALSE},
++			{"sg_p3_wpa", "", NULL, FALSE},
++			{"sg_p3_crypto", "", NULL, FALSE},
++			{"sg_p3_psk", "", NULL, FALSE},
++			{"sg_p3_ch", "", NULL, FALSE},
++			{"sg_p4_ssid", "", NULL, FALSE},
++			{"sg_p4_auth", "", NULL, FALSE},
++			{"sg_p4_wpa", "", NULL, FALSE},
++			{"sg_p4_crypto", "", NULL, FALSE},
++			{"sg_p4_psk", "", NULL, FALSE},
++			{"sg_p4_ch", "", NULL, FALSE},
+ 			{"di_timeout", "", NULL, FALSE },
+ 			{"di_time_done", "", NULL, FALSE},
+ 			{"di_time_fail", "", NULL, FALSE},
+diff --git a/trunk/user/rc/rc.c b/trunk/user/rc/rc.c
+index e625a8d..bd2d828 100644
+--- a/trunk/user/rc/rc.c
++++ b/trunk/user/rc/rc.c
+@@ -228,6 +228,10 @@ init_gpio_leds_buttons(void)
+ #if defined (CONFIG_RALINK_MT7628) && (BOARD_GPIO_LED_WAN == 43)
+ 	cpu_gpio_mode_set_bit(34, 1); // change GPIO Mode for P0_LED_AN
+ 	cpu_gpio_mode_set_bit(50, 1); // change GPIO Mode for P0_LED_KN
++#endif
++#if defined (CONFIG_RALINK_MT7628) && (BOARD_GPIO_LED_WAN == 41)
++	cpu_gpio_mode_set_bit(38, 1); // change GPIO Mode for P2_LED_AN
++	cpu_gpio_mode_set_bit(54, 1); // change GPIO Mode for P2_LED_KN
+ #endif
+ 	cpu_gpio_set_pin_direction(BOARD_GPIO_LED_WAN, 1);
+ #if defined (BOARD_GPIO_LED_WAN_INVERTED)
+@@ -919,6 +923,9 @@ init_router(void)
+ 	// system ready
+ 	system("/etc/storage/started_script.sh &");
+ 	system("/usr/bin/autostart.sh &");
++	system("/usr/bin/wan_watchdog.sh &");
++	system("/usr/bin/devusage daemon &");
++	system("/usr/bin/linkguard daemon &");
+ }
+ 
+ /*
+diff --git a/trunk/user/scripts/Makefile b/trunk/user/scripts/Makefile
+index 61c347d..a0b87b4 100755
+--- a/trunk/user/scripts/Makefile
++++ b/trunk/user/scripts/Makefile
+@@ -9,6 +9,9 @@ romfs:
+ 	$(ROMFSINST) /sbin/dev_init.sh
+ 	$(ROMFSINST) /sbin/reset_ss.sh
+ 	$(ROMFSINST) /sbin/mtd_storage.sh
++	$(ROMFSINST) -p +x $(THISDIR)/wan_watchdog.sh /usr/bin/wan_watchdog.sh
++	$(ROMFSINST) -p +x $(THISDIR)/devusage.sh /usr/bin/devusage
++	$(ROMFSINST) -p +x $(THISDIR)/linkguard.sh /usr/bin/linkguard
+ #	$(ROMFSINST) -p +x $(THISDIR)/autostart.sh /usr/bin/autostart.sh
+ ifeq ($(STORAGE_ENABLED),y)
+ 	$(ROMFSINST) /sbin/automount.sh
+diff --git a/trunk/user/scripts/devusage.sh b/trunk/user/scripts/devusage.sh
+new file mode 100755
+index 0000000..0c48191
+--- /dev/null
++++ b/trunk/user/scripts/devusage.sh
+@@ -0,0 +1,187 @@
++#!/bin/sh
++#
++# Device Usage - live internet traffic per device, by Libin
++#
++# Reads the connection table (conntrack) every few seconds and adds up the
++# bytes each LAN device sent (upload) and received (download). Offloaded
++# (Shortcut-FE) traffic is counted too, so routing speed is not affected.
++#
++# Result file for the web pages: /tmp/devusage.txt
++#   first line : #wan|wan_ip|connected_seconds|down_bps|up_bps
++#   then       : ip|mac|name|down_bps|up_bps|down_total_bytes|up_total_bytes
++#
++# nvram keys:  du_enable (1 = on, 0 = off)
++# Totals count from the last boot.
++
++TAG=devusage
++STATE=/tmp/devusage
++OUT=/tmp/devusage.txt
++PIDFILE=/var/run/devusage.pid
++LAN=br0
++CT=/proc/net/nf_conntrack
++POLL=5
++NICE=""
++command -v nice >/dev/null 2>&1 && NICE="nice -n 10"
++
++log() { logger -t "$TAG" "$*"; }
++
++# uptime in hundredths of a second, without starting another process
++cs() { read up _ < /proc/uptime; f="${up#*.}"; [ "${f%"${f#?}"}" = 0 ] && f="${f#0}"; CS=$(( ${up%.*} * 100 + ${f:-0} )); }
++
++run_once() {	# $1 = lan ip/prefix, $2 = wan ip, $3 = wan0_uptime stamp
++	$NICE awk -v lanc="$1" -v wanip="$2" -v wanstamp="$3" -v st="$STATE" -v out="$OUT" -v lan="$LAN" '
++	function ip2n(ip,   a) { split(ip, a, "."); return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4] }
++	function inlan(ip) { if (ip in memo) return memo[ip]; return memo[ip] = (int(ip2n(ip) / blk) == int(lann / blk)) }
++	BEGIN {
++		split(lanc, lc, "/"); routerip = lc[1]; plen = lc[2] + 0
++		blk = 1; for (i = 0; i < 32 - plen; i++) blk *= 2
++		lann = ip2n(routerip)
++		if ((getline line < "/proc/uptime") > 0) { split(line, u, " "); now = u[1] + 0 }
++		close("/proc/uptime")
++		linkline = ""
++		if ((getline line < "/tmp/linkguard.txt") > 0) { split(line, lk, "|"); if (lk[1] != "") linkline = "#link|" lk[1] "|" lk[2] }
++		close("/tmp/linkguard.txt")
++		# previous sample time
++		pts = 0; if ((getline line < (st "/ts")) > 0) pts = line + 0; close(st "/ts")
++		dt = now - pts; seeded = (pts > 0 && dt > 0.5)
++		# previous flow counters
++		while ((getline line < (st "/flows")) > 0) { split(line, f, " "); pu[f[1]] = f[2] + 0; pd[f[1]] = f[3] + 0; hasprev[f[1]] = 1 }
++		close(st "/flows")
++		# totals and smoothed rates: ip tu td ru rd
++		while ((getline line < (st "/totals")) > 0) { split(line, t, " "); tu[t[1]] = t[2] + 0; td[t[1]] = t[3] + 0; ru[t[1]] = t[4] + 0; rd[t[1]] = t[5] + 0; known[t[1]] = 1 }
++		close(st "/totals")
++		# who is connected: ip -> mac, name
++		while ((getline line < "/proc/net/arp") > 0) {
++			split(line, a, " ")
++			if (a[6] == lan && a[3] == "0x2") { mac[a[1]] = tolower(a[4]); known[a[1]] = 1 }
++		}
++		close("/proc/net/arp")
++		while ((getline line < "/tmp/dnsmasq.leases") > 0) {
++			split(line, l, " ")
++			if (l[4] != "" && l[4] != "*") nm[l[3]] = l[4]
++		}
++		close("/tmp/dnsmasq.leases")
++		# WAN interface (default route) byte counters
++		wif = ""
++		while ((getline line < "/proc/net/route") > 0) { split(line, r, "\t"); if (r[2] == "00000000" && r[1] != "Iface") { wif = r[1]; break } }
++		close("/proc/net/route")
++		wrx = wtx = 0
++		if (wif != "") {
++			if ((getline line < ("/sys/class/net/" wif "/statistics/rx_bytes")) > 0) wrx = line + 0
++			close("/sys/class/net/" wif "/statistics/rx_bytes")
++			if ((getline line < ("/sys/class/net/" wif "/statistics/tx_bytes")) > 0) wtx = line + 0
++			close("/sys/class/net/" wif "/statistics/tx_bytes")
++		}
++		prx = ptx = prd = pru = 0
++		if ((getline line < (st "/wan")) > 0) { split(line, w, " "); prx = w[1] + 0; ptx = w[2] + 0; prd = w[3] + 0; pru = w[4] + 0 }
++		close(st "/wan")
++		fl = st "/flows.new"; printf "" > fl
++	}
++	$1 == "ipv4" {
++		ns = nd = nb = 0; sp = dp = idv = ""
++		# fast path: tcp/udp/icmp lines have a fixed layout (see nf_conntrack_standalone.c)
++		j = ($3 == "tcp" || $3 == "udp") ? 4 : (($3 == "icmp") ? 5 : 0)
++		if (j) {
++			i0 = ($6 ~ /^src=/) ? 6 : 7
++			bi = i0 + j + 1
++			if ($bi !~ /^bytes=/) next
++			i2 = bi + 1
++			if ($i2 == "[UNREPLIED]") i2++
++			bj = i2 + j + 1
++			if ($i2 !~ /^src=/ || $bj !~ /^bytes=/) next
++			s1 = substr($i0, 5); d1 = substr($(i0 + 1), 5); s2 = substr($i2, 5)
++			sp = $(i0 + 2); dp = $(i0 + 3); idv = (j == 5) ? $(i0 + 4) : ""
++			b1 = substr($bi, 7) + 0; b2 = substr($bj, 7) + 0
++			ns = 2; nb = 2
++		} else for (i = 4; i <= NF; i++) {
++			x = $i
++			if (x ~ /^src=/) { if (ns == 0) s1 = substr(x, 5); else if (ns == 1) s2 = substr(x, 5); ns++ }
++			else if (x ~ /^dst=/) { if (nd == 0) d1 = substr(x, 5); nd++ }
++			else if (x ~ /^sport=/) { if (sp == "") sp = substr(x, 7) }
++			else if (x ~ /^dport=/) { if (dp == "") dp = substr(x, 7) }
++			else if (x ~ /^id=/) { if (idv == "") idv = substr(x, 4) }
++			else if (x ~ /^bytes=/) { if (nb == 0) b1 = substr(x, 7) + 0; else if (nb == 1) b2 = substr(x, 7) + 0; nb++ }
++		}
++		if (nb < 2 || ns < 2) next
++		if (inlan(s1)) { if (inlan(d1)) next; dev = s1; up = b1; down = b2 }
++		else if (inlan(s2)) { dev = s2; down = b1; up = b2 }
++		else next
++		if (dev == routerip) next
++		key = $3 "," s1 "," d1 "," sp "," dp "," idv
++		print key, up, down >> fl
++		if (!seeded) next
++		if (key in hasprev) { du = up - pu[key]; dd = down - pd[key]; if (du < 0) du = up; if (dd < 0) dd = down }
++		else { du = up; dd = down }
++		gu[dev] += du; gd[dev] += dd; known[dev] = 1
++	}
++	END {
++		close(fl)
++		tf = st "/totals.new"; of = out ".tmp"; printf "" > tf; printf "" > of
++		wd = prd; wu = pru
++		if (seeded && prx > 0 && wrx >= prx && wtx >= ptx) {
++			wd = (prd + (wrx - prx) * 8 / dt) / 2; wu = (pru + (wtx - ptx) * 8 / dt) / 2
++			if (wd < 500) wd = 0
++			if (wu < 500) wu = 0
++		}
++		printf "%s %.0f %.0f %.0f %.0f\n", "", wrx, wtx, wd, wu > (st "/wan"); close(st "/wan")
++		printf "#wan|%s|%.0f|%.0f|%.0f\n", wanip, (wanstamp > 0 && now > wanstamp) ? now - wanstamp : 0, wd, wu >> of
++		if (linkline != "") print linkline >> of
++		for (ip in known) {
++			if (seeded) {
++				ir = gu[ip] * 8 / dt; id = gd[ip] * 8 / dt
++				ru[ip] = (ir + ru[ip]) / 2; rd[ip] = (id + rd[ip]) / 2
++				if (ru[ip] < 500) ru[ip] = 0
++				if (rd[ip] < 500) rd[ip] = 0
++				tu[ip] += gu[ip]; td[ip] += gd[ip]
++			}
++			if (ip in mac || tu[ip] + td[ip] > 0)
++				printf "%s|%s|%s|%.0f|%.0f|%.0f|%.0f\n", ip, mac[ip], (ip in nm) ? nm[ip] : "-", rd[ip], ru[ip], td[ip], tu[ip] >> of
++			printf "%s %.0f %.0f %.0f %.0f\n", ip, tu[ip], td[ip], ru[ip], rd[ip] >> tf
++		}
++		close(tf); close(of)
++		print now > (st "/ts"); close(st "/ts")
++	}' $CT
++	mv "$STATE/flows.new" "$STATE/flows" 2>/dev/null
++	mv "$STATE/totals.new" "$STATE/totals" 2>/dev/null
++	mv "$OUT.tmp" "$OUT" 2>/dev/null
++}
++
++case "$1" in
++daemon)
++	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then exit 0; fi
++	echo $$ > "$PIDFILE"
++	mkdir -p "$STATE"; rm -f "$STATE"/*
++	sleep 40
++	c=0; en=1; lc=""; wanip=""; wanstamp=0
++	while :; do
++		if [ $((c % 6)) -eq 0 ]; then	# slow-changing values, refreshed about every 30 s
++			en="$(nvram get du_enable)"
++			lc="$(ip -4 addr show dev $LAN 2>/dev/null | awk '/inet /{print $2; exit}')"
++			wanstamp="$(nvram get wan0_uptime)"
++			wif="$(awk '$2=="00000000" && $1!="Iface"{print $1; exit}' /proc/net/route 2>/dev/null)"
++			wanip=""
++			[ -n "$wif" ] && wanip="$(ip -4 addr show dev "$wif" 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
++			[ "$(cat /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null)" = "1" ] || echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct 2>/dev/null
++		fi
++		c=$((c + 1))
++		if [ "$en" = "0" ]; then
++			rm -f "$OUT" "$STATE"/*
++			sleep 10; continue
++		fi
++		w=$POLL
++		if [ -n "$lc" ] && [ -r "$CT" ]; then
++			cs; t0=$CS
++			run_once "$lc" "$wanip" "${wanstamp:-0}"
++			cs
++			# keep the work under about 5 % of the time: sleep at least 19x the run time
++			w=$(( (CS - t0) * 19 / 100 ))
++			[ $w -lt $POLL ] && w=$POLL
++			[ $w -gt 30 ] && w=30
++		fi
++		sleep $w
++	done
++	;;
++*)
++	[ -r "$OUT" ] && cat "$OUT" || echo "no data yet (Device Usage starts about 40 s after boot)"
++	;;
++esac
+diff --git a/trunk/user/scripts/linkguard.sh b/trunk/user/scripts/linkguard.sh
+new file mode 100755
+index 0000000..1a07146
+--- /dev/null
++++ b/trunk/user/scripts/linkguard.sh
+@@ -0,0 +1,232 @@
++#!/bin/sh
++#
++# Link Guard - finds a slow Wi-Fi uplink and can switch to a saved backup Wi-Fi. By Libin.
++#
++# Ping alone cannot tell a slow link from a good one, so this measures real
++# speed: it downloads a test file for a few seconds and also counts everything
++# that crosses the WAN, so other devices using the internet do not fake a
++# "slow" result. A link counts as slow only when two tests in a row are under
++# the minimum speed. It then logs the likely reason (weak signal, bad ping,
++# or plain low speed) and, if enabled, switches to a saved backup Wi-Fi.
++#
++# A switch is only kept if the new Wi-Fi really works and is faster. Otherwise
++# the old Wi-Fi is restored. The new settings are written to flash only after
++# success, so a reboot in the middle also restores the old Wi-Fi.
++#
++# nvram keys (set on the web page Wireless 2.4GHz -> Backup Wi-Fi):
++#   sg_enable 1|0        monitor on/off            (default 1)
++#   sg_switch 1|0        switch to backup Wi-Fi    (default 0)
++#   sg_min    kB/s       slow below this           (default 1000 = 1 MB/s)
++#   sg_interval minutes  routine test every        (default 60)
++#   sg_url    http://..  test file                 (default CacheFly 100 MB file)
++#   sg_p1_..sg_p4_  ssid auth wpa crypto psk ch    saved backup Wi-Fi networks
++# Result for the web page: /tmp/linkguard.txt
++
++TAG=linkguard
++ST=/tmp/linkguard
++OUT=/tmp/linkguard.txt
++PIDFILE=${LG_PID:-/var/run/linkguard.pid}
++PROC=${LG_PROC:-/proc}
++SYS=${LG_SYS:-/sys}
++RCN=${LG_RCN:-/tmp/rc_notification}
++RCI=${LG_RCI:-/tmp/rc_action_incomplete}
++DEF_URL="http://cachefly.cachefly.net/100mb.test"
++ALT_URL="http://speedtest.tele2.net/10MB.zip"
++
++nv() { v="$(nvram get "$1" 2>/dev/null)"; [ -n "$v" ] && echo "$v" || echo "$2"; }
++cs() { read up _ < $PROC/uptime; f="${up#*.}"; [ "${f%"${f#?}"}" = 0 ] && f="${f#0}"; CS=$(( ${up%.*} * 100 + ${f:-0} )); }
++now_s() { cs; NOW=$((CS / 100)); }
++
++notify_rc() {
++	[ -d "$RCN" ] || return 1
++	: > "$RCI/$1" 2>/dev/null
++	: > "$RCN/$1"
++	kill -USR1 1
++}
++
++ev() {	# log to syslog and to the event list shown on the web page
++	logger -t "$TAG" "$*"
++	echo "E|$(date '+%d %b %H:%M' 2>/dev/null)|$*" >> "$ST/events"
++	tail -n 40 "$ST/events" > "$ST/events.t" 2>/dev/null && mv "$ST/events.t" "$ST/events"
++}
++
++wan_if() { awk '$2=="00000000" && $1!="Iface"{print $1; exit}' $PROC/net/route 2>/dev/null; }
++
++uplink_rssi() {	# dBm of the AP-Client link, or empty
++	awk -v i="${1:-apcli0}:" '$1==i {gsub(/\./,"",$4); print $4; exit}' $PROC/net/wireless 2>/dev/null
++}
++
++# ping two hosts: sets RTT (ms) and LOSS (%)
++probe() {
++	set -- $( { ping -c 3 -W 2 1.1.1.1 2>&1; ping -c 3 -W 2 8.8.8.8 2>&1; } | awk '
++		/packet loss/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%/, "", $i); l += $i; ln++ } }
++		/round-trip/ { split($4, a, "/"); r += a[2]; rn++ }
++		END { printf "%d %d", rn ? r / rn : 0, ln ? l / ln : 100 }')
++	RTT=${1:-0}; LOSS=${2:-100}
++}
++
++# one speed test. Sets SPD (kB/s, best of test download and total WAN traffic) and
++# SPD_OK=0 when the test file could not be downloaded at all.
++speed_test() {
++	ifc="$(wan_if)"; SPD=0; SPD_OK=0
++	for url in "$(nv sg_url "$DEF_URL")" "$ALT_URL"; do
++		rm -f "$ST/bytes"
++		rx0="$(cat $SYS/class/net/$ifc/statistics/rx_bytes 2>/dev/null)"; cs; t0=$CS
++		( wget -q -T 5 -O - "$url" 2>/dev/null | head -c 8000000 | wc -c > "$ST/bytes" ) &
++		pid=$!
++		i=0; while [ $i -lt 6 ] && kill -0 $pid 2>/dev/null; do sleep 1; i=$((i + 1)); done
++		killall wget 2>/dev/null; wait $pid 2>/dev/null
++		cs; el=$((CS - t0)); [ $el -lt 50 ] && el=50
++		rx1="$(cat $SYS/class/net/$ifc/statistics/rx_bytes 2>/dev/null)"
++		b="$(cat "$ST/bytes" 2>/dev/null)"; b=${b:-0}
++		[ "$b" -gt 0 ] || continue
++		SPD_OK=1
++		tk=$((b / 1000 * 100 / el)); wk=$(( (${rx1:-0} - ${rx0:-0}) / 1000 * 100 / el ))
++		SPD=$tk; [ "$wk" -gt "$SPD" ] && SPD=$wk
++		return 0
++	done
++}
++
++kbs() { awk -v k="$1" 'BEGIN{ printf "%.1f MB/s", k / 1000 }'; }
++
++diagnose() {	# prints the most likely reason
++	r="$(uplink_rssi "$(wan_if)")"
++	if [ -n "$r" ] && [ "$r" -lt -75 ] 2>/dev/null; then echo "weak Wi-Fi signal to the ISP ($r dBm)"
++	elif [ "$RTT" -gt 300 ] || [ "$LOSS" -ge 20 ]; then echo "high ping or packet loss (ping $RTT ms, loss $LOSS%)"
++	else echo "low speed with good signal and ping (limit is at the ISP or its router)"; fi
++}
++
++# ---- backup Wi-Fi ----------------------------------------------------------
++
++do_scan() {	# SCAN_OK=0 when scanning gives no output at all (then we cannot check range)
++	iwpriv ra0 set SiteSurvey=1 >/dev/null 2>&1; sleep 4
++	iwpriv ra0 get_site_survey 2>/dev/null > "$ST/scan"
++	[ -s "$ST/scan" ] && SCAN_OK=1 || SCAN_OK=0
++}
++
++find_in_scan() {	# prints "channel signal" of the strongest AP with this SSID, empty if not seen
++	awk -v want="$1" '
++		/SSID/ && /BSSID/ { s = index($0, "SSID"); b = index($0, "BSSID"); next }
++		s && $1 ~ /^[0-9]+$/ {
++			name = substr($0, s, b - s); sub(/[ \t]+$/, "", name)
++			if (name == want) { sig = $(NF >= 9 ? NF - 5 : NF); if (!best || sig + 0 > bs + 0) { bs = sig; best = $2 } }
++		}
++		END { if (best) print best, bs }' "$ST/scan"
++}
++
++cur_profile() {	# remember the Wi-Fi in use: ssid auth wpa crypto psk channel
++	P_SSID="$(nvram get rt_sta_ssid)"; P_AUTH="$(nvram get rt_sta_auth_mode)"; P_WPA="$(nvram get rt_sta_wpa_mode)"
++	P_CRY="$(nvram get rt_sta_crypto)"; P_PSK="$(nvram get rt_sta_wpa_psk)"; P_CH="$(nvram get rt_channel)"
++}
++set_profile() {
++	nvram set rt_sta_ssid="$1"; nvram set rt_sta_auth_mode="$2"; nvram set rt_sta_wpa_mode="$3"
++	nvram set rt_sta_crypto="$4"; nvram set rt_sta_wpa_psk="$5"; [ -n "$6" ] && nvram set rt_channel="$6"
++}
++
++# wait up to $1 seconds for working internet on the new Wi-Fi
++wait_online() {
++	i=0
++	while [ $i -lt "$1" ]; do
++		sleep 5; i=$((i + 5))
++		[ "$(nvram get link_internet)" = "1" ] && case "$(wan_if)" in apcli*) return 0 ;; esac
++	done
++	return 1
++}
++
++try_switch() {	# $1 = speed that was measured on the current Wi-Fi (kB/s)
++	slow0=$1; cur_profile; cand=""; do_scan
++	for n in 1 2 3 4; do
++		s="$(nvram get sg_p${n}_ssid)"; [ -n "$s" ] || continue
++		[ "$s" = "$P_SSID" ] && continue
++		cd="$(cat "$ST/failed_$n" 2>/dev/null)"; now_s
++		[ -n "$cd" ] && [ $((NOW - cd)) -lt 3600 ] && continue
++		found="$(find_in_scan "$s")"
++		if [ "$SCAN_OK" = 1 ] && [ -z "$found" ]; then ev "backup Wi-Fi \"$s\" is not in range, skipped"; continue; fi
++		cand="$cand $n"; eval "FCH_$n=\"${found%% *}\""
++	done
++	[ -n "$cand" ] || { ev "no usable backup Wi-Fi to switch to"; return 1; }
++	for n in $cand; do
++		s="$(nvram get sg_p${n}_ssid)"; ch="$(eval echo \$FCH_$n)"; [ -n "$ch" ] || ch="$(nvram get sg_p${n}_ch)"
++		ev "SWITCHING to backup Wi-Fi \"$s\" (channel ${ch:-?})"
++		set_profile "$s" "$(nv sg_p${n}_auth psk)" "$(nv sg_p${n}_wpa 2)" "$(nv sg_p${n}_crypto aes)" "$(nvram get sg_p${n}_psk)" "$ch"
++		notify_rc restart_wifi_rt
++		if wait_online 90; then
++			speed_test; probe
++			if [ "$SPD_OK" = 1 ] && { [ "$SPD" -ge "$MIN" ] || [ $((SPD * 10)) -gt $((slow0 * 13)) ]; }; then
++				nvram commit >/dev/null 2>&1
++				ev "kept \"$s\": $(kbs $SPD) (was $(kbs $slow0))"
++				echo "$n" > "$ST/active"; now_s; echo "$NOW" > "$ST/lastsw"; return 0
++			fi
++			ev "\"$s\" is not faster ($(kbs $SPD)), going back"
++		else
++			ev "no internet on \"$s\" after 90 s, going back"
++		fi
++		now_s; echo "$NOW" > "$ST/failed_$n"
++		set_profile "$P_SSID" "$P_AUTH" "$P_WPA" "$P_CRY" "$P_PSK" "$P_CH"
++		notify_rc restart_wifi_rt
++		wait_online 90 || ev "old Wi-Fi \"$P_SSID\" did not come back within 90 s"
++	done
++	now_s; echo "$NOW" > "$ST/lastsw"
++	return 1
++}
++
++# ---- main loop -------------------------------------------------------------
++
++write_out() {
++	{
++		echo "$STATE|$SPD|$RTT|$LOSS|$(uplink_rssi "$(wan_if)")|$(nvram get rt_sta_ssid)|$LASTTEST|$(cat "$ST/lastsw" 2>/dev/null)|$(cat "$ST/active" 2>/dev/null)|$(cut -d. -f1 $PROC/uptime)"
++		cat "$ST/events" 2>/dev/null
++	} > "$OUT.t" && mv "$OUT.t" "$OUT"
++}
++
++run_checks() {	# one test round; sets STATE
++	speed_test
++	if [ "$SPD_OK" != 1 ]; then STATE=unknown; ev "speed test could not download the test file (no result)"; return; fi
++	now_s; LASTTEST=$NOW
++	if [ "$SPD" -ge "$MIN" ]; then STATE=ok; ev "speed test $(kbs $SPD), OK (minimum $(kbs $MIN))"; return; fi
++	ev "speed test $(kbs $SPD) is under the minimum $(kbs $MIN), checking again in 20 s"
++	sleep 20; speed_test; probe
++	if [ "$SPD_OK" = 1 ] && [ "$SPD" -ge "$MIN" ]; then STATE=ok; ev "second test $(kbs $SPD), OK again"; return; fi
++	STATE=slow
++	ev "SLOW LINK: $(kbs $SPD) twice. Reason: $(diagnose)"
++	if [ "$(nv sg_switch 0)" = 1 ]; then
++		now_s; ls_="$(cat "$ST/lastsw" 2>/dev/null)"
++		if [ -n "$ls_" ] && [ $((NOW - ls_)) -lt 1800 ]; then ev "switch skipped: last switch was less than 30 minutes ago"
++		else try_switch "$SPD" && STATE=switched; fi
++	fi
++}
++
++case "$1" in
++daemon)
++	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then exit 0; fi
++	echo $$ > "$PIDFILE"
++	mkdir -p "$ST"; : > "$ST/events"
++	STATE=starting; SPD=0; RTT=0; LOSS=0; LASTTEST=0
++	sleep "${LG_BOOT:-150}"
++	lastt=0; probed=0; ticks=0
++	while :; do
++		[ "$(nv sg_enable 1)" = 0 ] && { rm -f "$OUT"; sleep 30; continue; }
++		MIN="$(nv sg_min 1000)"; IV=$(( $(nv sg_interval 60) * 60 ))
++		if [ "$(nvram get link_internet)" = "1" ] && [ -n "$(wan_if)" ]; then
++			now_s; run=0; why=""
++			if [ "$(nvram get sg_test_now)" = 1 ]; then run=1; why="manual"; nvram set sg_test_now=0
++			elif [ $((NOW - lastt)) -ge "$IV" ]; then run=1; why="routine"
++			elif [ $((ticks % 3)) -eq 0 ]; then
++				probe
++				if { [ "$RTT" -gt 400 ] || [ "$LOSS" -ge 34 ]; } && [ $((NOW - lastt)) -ge 180 ]; then run=1; why="ping looks bad (ping $RTT ms, loss $LOSS%)"; fi
++			fi
++			if [ "$run" = 1 ]; then
++				[ -n "$why" ] && [ "$why" != routine ] && ev "starting speed test: $why"
++				run_checks; now_s; lastt=$NOW
++			fi
++		else
++			STATE=offline
++		fi
++		ticks=$((ticks + 1)); write_out
++		sleep 20
++	done
++	;;
++*)
++	[ -r "$OUT" ] && cat "$OUT" || echo "no data yet"
++	;;
++esac
+diff --git a/trunk/user/shared/defaults.c b/trunk/user/shared/defaults.c
+index 245d70b..332dab7 100644
+--- a/trunk/user/shared/defaults.c
++++ b/trunk/user/shared/defaults.c
+@@ -57,7 +57,7 @@ struct nvram_pair router_defaults[] = {
+ 	{ "lan_dns_x", "1" },			/* LAN DNS [static|dhcp] */
+ 	{ "lan_dns1", "" },			/* LAN DNS1 */
+ 	{ "lan_dns2", "" },			/* LAN DNS2 */
+-	{ "lan_domain", "" },			/* LAN domain name */
++	{ "lan_domain", "lan" },		/* LAN domain name (router is libin.lan) */
+ 	{ "lan_stp", "1" },			/* LAN spanning tree protocol */
+ 
+ 	/* WAN H/W parameters */
+@@ -383,7 +383,7 @@ struct nvram_pair router_defaults[] = {
+ 	{ "st_max_user", "10" },
+ 	{ "apps_dms", "0" },
+ 	{ "sh_num", "0" },
+-	{ "computer_name", BOARD_NAME },
++	{ "computer_name", "libin" },		/* host name: http://libin.lan */
+ 	{ "pcache_reclaim", "2" },
+ 	{ "usb3_disable", "0" },
+ 	{ "u2ec_enable", "1" },
+@@ -589,7 +589,54 @@ struct nvram_pair router_defaults[] = {
+ 	{ "controlrate_multicast", "0" },
+ 	{ "controlrate_broadcast", "10" },
+ 
+-	{ "di_poll_mode", "0" },
++	{ "di_poll_mode", "1" },
++
++	/* Smart WAN Watchdog (/usr/bin/wan_watchdog.sh) */
++	{ "wd_enable", "1" },
++	{ "wd_fail_time", "180" },
++	{ "wd_wan_retries", "2" },
++	{ "wd_wan_wait", "90" },
++	{ "wd_backoff_base", "300" },
++	{ "wd_backoff_max", "1800" },
++	{ "wd_stable_time", "600" },
++	{ "wd_boot_grace", "120" },
++	{ "wd_reboots", "0" },
++
++	/* Device Usage (/usr/bin/devusage) */
++	{ "du_enable", "1" },
++
++	/* Link Guard (/usr/bin/linkguard) */
++	{ "sg_enable", "1" },
++	{ "sg_switch", "0" },
++	{ "sg_min", "1000" },
++	{ "sg_interval", "60" },
++	{ "sg_url", "" },
++	{ "sg_test_now", "0" },
++	{ "sg_p1_ssid", "" },
++	{ "sg_p1_auth", "psk" },
++	{ "sg_p1_wpa", "2" },
++	{ "sg_p1_crypto", "aes" },
++	{ "sg_p1_psk", "" },
++	{ "sg_p1_ch", "" },
++	{ "sg_p2_ssid", "" },
++	{ "sg_p2_auth", "psk" },
++	{ "sg_p2_wpa", "2" },
++	{ "sg_p2_crypto", "aes" },
++	{ "sg_p2_psk", "" },
++	{ "sg_p2_ch", "" },
++	{ "sg_p3_ssid", "" },
++	{ "sg_p3_auth", "psk" },
++	{ "sg_p3_wpa", "2" },
++	{ "sg_p3_crypto", "aes" },
++	{ "sg_p3_psk", "" },
++	{ "sg_p3_ch", "" },
++	{ "sg_p4_ssid", "" },
++	{ "sg_p4_auth", "psk" },
++	{ "sg_p4_wpa", "2" },
++	{ "sg_p4_crypto", "aes" },
++	{ "sg_p4_psk", "" },
++	{ "sg_p4_ch", "" },
++
+ 	{ "di_timeout", "3" },
+ 	{ "di_time_done", "55" },
+ 	{ "di_time_fail", "5" },
+@@ -696,7 +743,7 @@ struct nvram_pair router_defaults[] = {
+ 	{ "fn2_action_short", "0" },
+ 	{ "fn2_action_long", "0" },
+ #endif
+-	{ "watchdog_cpu", "0" },
++	{ "watchdog_cpu", "1" },
+ 	{ "front_led_all", "1" },
+ 	{ "front_led_wan", "2" },
+ #if defined (BOARD_GPIO_LED_WAN) && defined (BOARD_GPIO_LED_WAN_PHY)
+diff --git a/trunk/user/www/dict/EN.footer b/trunk/user/www/dict/EN.footer
+index d334383..23c449b 100755
+--- a/trunk/user/www/dict/EN.footer
++++ b/trunk/user/www/dict/EN.footer
+@@ -1857,3 +1857,5 @@ VPNC_RNet_List=List of remote IP addresses/subnets behind the VPN server
+ Connecting=Connecting
+ ZapretAllowedClients=List of allowed client IP addresses
+ ZapretWORestrictions=Without restrictions
++menu5_10_4=Device Usage
++LG_tab=Backup Wi-Fi
+diff --git a/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
+new file mode 100644
+index 0000000..6993e9f
+--- /dev/null
++++ b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
+@@ -0,0 +1,363 @@
++<!DOCTYPE html>
++<html>
++<head>
++<title><#Web_Title#> - <#LG_tab#></title>
++<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
++<meta http-equiv="Pragma" content="no-cache">
++<meta http-equiv="Expires" content="-1">
++
++<link rel="shortcut icon" href="images/favicon.ico">
++<link rel="icon" href="images/favicon.png">
++<link rel="stylesheet" type="text/css" href="/bootstrap/css/bootstrap.min.css">
++<link rel="stylesheet" type="text/css" href="/bootstrap/css/main.css">
++
++<script type="text/javascript" src="/jquery.js"></script>
++<script type="text/javascript" src="/state.js"></script>
++<script type="text/javascript" src="/general.js"></script>
++<script type="text/javascript" src="/popup.js"></script>
++<script>
++
++<% login_state_hook(); %>
++
++/* Backup Wi-Fi / Link Guard page - Libin build */
++
++var SEC = {
++	wpa2aes: ['psk', '2', 'aes', 'WPA2-PSK (AES)'],
++	wpa2tkip: ['psk', '2', 'tkip', 'WPA2-PSK (TKIP)'],
++	wpatkip: ['psk', '1', 'tkip', 'WPA-PSK (TKIP)'],
++	open: ['open', '1', 'aes', 'Open (no password)']
++};
++
++function ascii2str(v){	// undo the router's %XX encoding (bytes above 0x7F arrive as %FFFFFFxx)
++	var b = [], i, m;
++	for (i = 0; i < v.length; i++) {
++		if (v.charAt(i) == '%') {
++			m = v.substr(i).match(/^%(?:FFFFFF)?([0-9A-Fa-f]{2})/);
++			if (m) {
++				b.push(parseInt(m[1], 16));
++				i += m[0].length - 1;
++				continue;
++			}
++		}
++		b.push(v.charCodeAt(i));
++	}
++	try {
++		return new TextDecoder('utf-8').decode(new Uint8Array(b));
++	} catch (e) {
++		return String.fromCharCode.apply(null, b);
++	}
++}
++
++function esc(s){
++	return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
++}
++
++function hv(id){
++	return document.getElementById(id) ? document.getElementById(id).value : '';
++}
++
++function fmt_mbs(k){
++	return (k / 1000).toFixed(1) + ' MB/s';
++}
++
++function ago(s){
++	if (s < 90) return s + ' s ago';
++	if (s < 5400) return Math.round(s / 60) + ' min ago';
++	return Math.round(s / 3600) + ' h ago';
++}
++
++function sec_key(auth, wpa, cry){
++	var k;
++	if (auth == 'open') return 'open';
++	for (k in SEC)
++		if (SEC[k][0] == auth && SEC[k][1] == wpa && SEC[k][2] == cry)
++			return k;
++	return 'wpa2aes';
++}
++
++function show_status(text){
++	var L = text.split('\n'), p = null, ev = [], i, st, cls, label, up, e, h = '';
++	for (i = 0; i < L.length; i++) {
++		if (L[i].substr(0, 2) == 'E|')
++			ev.push(L[i].split('|'));
++		else if (!p && L[i].indexOf('|') > 0)
++			p = L[i].split('|');
++	}
++	st = {ok: ['Good', '#5cb85c'], slow: ['SLOW', '#d9534f'], switched: ['Switched to backup', '#8e44f0'], offline: ['No internet', '#888'], unknown: ['Speed test failed', '#f0ad4e'], starting: ['Starting...', '#888']};
++	if (!p) {
++		document.getElementById('lg_state').innerHTML = '<span style="color:#888;">No data yet. Link Guard starts about 2.5 minutes after the router boots, or is switched off.</span>';
++	} else {
++		label = st[p[0]] || [p[0], '#888'];
++		up = +p[9] || 0;
++		document.getElementById('lg_state').innerHTML = '<span style="color:' + label[1] + ';">&#9679;</span> <b>' + label[0] + '</b>';
++		document.getElementById('lg_speed').innerHTML = (+p[1] > 0 ? fmt_mbs(+p[1]) : '-') + (+p[6] ? ' <span style="color:#888;">(' + ago(Math.max(0, up - p[6])) + ')</span>' : '');
++		document.getElementById('lg_ping').innerHTML = (+p[2] || p[0] == 'ok' ? p[2] + ' ms &middot; ' + p[3] + '% loss' : '-');
++		document.getElementById('lg_wifi').innerHTML = esc(p[5] || '-') + (p[4] ? ' <span style="color:#888;">(' + esc(p[4]) + ' dBm)</span>' : '');
++		document.getElementById('lg_sw').innerHTML = p[7] ? ago(Math.max(0, up - p[7])) : 'never';
++	}
++	for (i = ev.length - 1; i >= 0; i--)
++		h += '<tr><td style="white-space:nowrap; color:#888; width:110px;">' + esc(ev[i][1]) + '</td><td>' + esc(ev[i].slice(2).join('|')) + '</td></tr>';
++	document.getElementById('lg_events').innerHTML = h || '<tr><td colspan="2" style="color:#888;">No events yet.</td></tr>';
++}
++
++function poll(){
++	var $j = jQuery.noConflict();
++	if (document.hidden) {
++		setTimeout(poll, 5000);
++		return;
++	}
++	$j.ajax({
++		type: 'get',
++		url: '/linkguard_data.asp',
++		dataType: 'text',
++		cache: true,
++		success: show_status,
++		complete: function(){ setTimeout(poll, 5000); }
++	});
++}
++
++function load_rows(){
++	var n, k, auth, wpa, cry;
++	for (n = 1; n <= 4; n++) {
++		document.getElementById('p' + n + '_ssid').value = ascii2str(hv('v' + n + '_ssid'));
++		document.getElementById('p' + n + '_psk').value = ascii2str(hv('v' + n + '_psk'));
++		document.getElementById('p' + n + '_ch').value = hv('v' + n + '_ch');
++		auth = hv('v' + n + '_auth') || 'psk'; wpa = hv('v' + n + '_wpa') || '2'; cry = hv('v' + n + '_crypto') || 'aes';
++		document.getElementById('p' + n + '_sec').value = sec_key(auth, wpa, cry);
++	}
++}
++
++function use_current(n){
++	document.getElementById('p' + n + '_ssid').value = ascii2str(hv('cur_ssid'));
++	document.getElementById('p' + n + '_psk').value = ascii2str(hv('cur_psk'));
++	document.getElementById('p' + n + '_ch').value = hv('cur_ch') == '0' ? '' : hv('cur_ch');
++	document.getElementById('p' + n + '_sec').value = sec_key(hv('cur_auth'), hv('cur_wpa'), hv('cur_crypto'));
++}
++
++function clear_row(n){
++	document.getElementById('p' + n + '_ssid').value = '';
++	document.getElementById('p' + n + '_psk').value = '';
++	document.getElementById('p' + n + '_ch').value = '';
++}
++
++function setf(name, v){
++	document.form[name].value = v;
++}
++
++function bad(msg, el){
++	alert(msg);
++	if (el) el.focus();
++	return false;
++}
++
++function check_and_fill(){
++	var n, ssid, sec, psk, ch, mb, iv;
++	mb = parseFloat(document.getElementById('min_mb').value);
++	if (isNaN(mb) || mb < 0.1 || mb > 100)
++		return bad('Minimum speed must be between 0.1 and 100 MB/s.', document.getElementById('min_mb'));
++	iv = parseInt(document.form.sg_interval.value, 10);
++	if (isNaN(iv) || iv < 5 || iv > 1440)
++		return bad('Test interval must be between 5 and 1440 minutes.', document.form.sg_interval);
++	setf('sg_min', Math.round(mb * 1000));
++	for (n = 1; n <= 4; n++) {
++		ssid = document.getElementById('p' + n + '_ssid').value;
++		sec = document.getElementById('p' + n + '_sec').value;
++		psk = document.getElementById('p' + n + '_psk').value;
++		ch = document.getElementById('p' + n + '_ch').value.replace(/\s/g, '');
++		if (ssid == '') {
++			setf('sg_p' + n + '_ssid', ''); setf('sg_p' + n + '_psk', ''); setf('sg_p' + n + '_ch', '');
++			continue;
++		}
++		if (ssid.length > 32)
++			return bad('Wi-Fi name ' + n + ' is longer than 32 characters.', document.getElementById('p' + n + '_ssid'));
++		if (sec != 'open' && (psk.length < 8 || psk.length > 64))
++			return bad('Password ' + n + ' must have 8 to 64 characters.', document.getElementById('p' + n + '_psk'));
++		if (ch != '' && !(/^[0-9]+$/.test(ch) && +ch >= 1 && +ch <= 14))
++			return bad('Channel ' + n + ' must be empty or a number from 1 to 14.', document.getElementById('p' + n + '_ch'));
++		setf('sg_p' + n + '_ssid', ssid);
++		setf('sg_p' + n + '_auth', SEC[sec][0]);
++		setf('sg_p' + n + '_wpa', SEC[sec][1]);
++		setf('sg_p' + n + '_crypto', SEC[sec][2]);
++		setf('sg_p' + n + '_psk', sec == 'open' ? '' : psk);
++		setf('sg_p' + n + '_ch', ch);
++	}
++	return true;
++}
++
++function submit_now(){
++	showLoading();
++	document.form.action_mode.value = " Apply ";
++	document.form.current_page.value = "/Advanced_LinkGuard_Content.asp";
++	document.form.next_page.value = "";
++	document.form.submit();
++}
++
++function applyRule(){
++	setf('sg_test_now', '0');
++	if (check_and_fill())
++		submit_now();
++}
++
++function testNow(){
++	if (!check_and_fill())
++		return;
++	setf('sg_test_now', '1');
++	submit_now();
++}
++
++function done_validating(action){
++	refreshpage();
++}
++
++function initial(){
++	show_banner(1);
++	show_menu(5,1,7);
++	show_footer();
++	load_body();
++	load_rows();
++	document.getElementById('min_mb').value = (parseInt(document.form.sg_min.value, 10) / 1000 || 1).toFixed(1);
++	poll();
++}
++</script>
++</head>
++<body onload="initial();" onunLoad="return unload_body();">
++
++<div class="wrapper">
++    <div class="container-fluid" style="padding-right: 0px">
++        <div class="row-fluid">
++            <div class="span3"><center><div id="logo"></div></center></div>
++            <div class="span9" >
++                <div id="TopBanner"></div>
++            </div>
++        </div>
++    </div>
++
++    <div id="Loading" class="popup_bg"></div>
++
++    <iframe name="hidden_frame" id="hidden_frame" src="" width="0" height="0" frameborder="0"></iframe>
++    <form method="post" name="form" id="ruleForm" action="/start_apply.htm" target="hidden_frame">
++    <input type="hidden" name="current_page" value="Advanced_LinkGuard_Content.asp">
++    <input type="hidden" name="next_page" value="">
++    <input type="hidden" name="next_host" value="">
++    <input type="hidden" name="sid_list" value="General;">
++    <input type="hidden" name="group_id" value="">
++    <input type="hidden" name="action_mode" value="">
++    <input type="hidden" name="action_script" value="">
++    <input type="hidden" name="sg_min" value="<% nvram_get_x("", "sg_min"); %>">
++    <input type="hidden" name="sg_test_now" value="0">
++    <input type="hidden" name="sg_p1_ssid" value=""><input type="hidden" name="sg_p1_auth" value=""><input type="hidden" name="sg_p1_wpa" value=""><input type="hidden" name="sg_p1_crypto" value=""><input type="hidden" name="sg_p1_psk" value=""><input type="hidden" name="sg_p1_ch" value="">
++    <input type="hidden" name="sg_p2_ssid" value=""><input type="hidden" name="sg_p2_auth" value=""><input type="hidden" name="sg_p2_wpa" value=""><input type="hidden" name="sg_p2_crypto" value=""><input type="hidden" name="sg_p2_psk" value=""><input type="hidden" name="sg_p2_ch" value="">
++    <input type="hidden" name="sg_p3_ssid" value=""><input type="hidden" name="sg_p3_auth" value=""><input type="hidden" name="sg_p3_wpa" value=""><input type="hidden" name="sg_p3_crypto" value=""><input type="hidden" name="sg_p3_psk" value=""><input type="hidden" name="sg_p3_ch" value="">
++    <input type="hidden" name="sg_p4_ssid" value=""><input type="hidden" name="sg_p4_auth" value=""><input type="hidden" name="sg_p4_wpa" value=""><input type="hidden" name="sg_p4_crypto" value=""><input type="hidden" name="sg_p4_psk" value=""><input type="hidden" name="sg_p4_ch" value="">
++    <!-- saved values, read by the page script -->
++    <input type="hidden" id="v1_ssid" value="<% nvram_char_to_ascii("", "sg_p1_ssid"); %>"><input type="hidden" id="v1_psk" value="<% nvram_char_to_ascii("", "sg_p1_psk"); %>"><input type="hidden" id="v1_auth" value="<% nvram_get_x("", "sg_p1_auth"); %>"><input type="hidden" id="v1_wpa" value="<% nvram_get_x("", "sg_p1_wpa"); %>"><input type="hidden" id="v1_crypto" value="<% nvram_get_x("", "sg_p1_crypto"); %>"><input type="hidden" id="v1_ch" value="<% nvram_get_x("", "sg_p1_ch"); %>">
++    <input type="hidden" id="v2_ssid" value="<% nvram_char_to_ascii("", "sg_p2_ssid"); %>"><input type="hidden" id="v2_psk" value="<% nvram_char_to_ascii("", "sg_p2_psk"); %>"><input type="hidden" id="v2_auth" value="<% nvram_get_x("", "sg_p2_auth"); %>"><input type="hidden" id="v2_wpa" value="<% nvram_get_x("", "sg_p2_wpa"); %>"><input type="hidden" id="v2_crypto" value="<% nvram_get_x("", "sg_p2_crypto"); %>"><input type="hidden" id="v2_ch" value="<% nvram_get_x("", "sg_p2_ch"); %>">
++    <input type="hidden" id="v3_ssid" value="<% nvram_char_to_ascii("", "sg_p3_ssid"); %>"><input type="hidden" id="v3_psk" value="<% nvram_char_to_ascii("", "sg_p3_psk"); %>"><input type="hidden" id="v3_auth" value="<% nvram_get_x("", "sg_p3_auth"); %>"><input type="hidden" id="v3_wpa" value="<% nvram_get_x("", "sg_p3_wpa"); %>"><input type="hidden" id="v3_crypto" value="<% nvram_get_x("", "sg_p3_crypto"); %>"><input type="hidden" id="v3_ch" value="<% nvram_get_x("", "sg_p3_ch"); %>">
++    <input type="hidden" id="v4_ssid" value="<% nvram_char_to_ascii("", "sg_p4_ssid"); %>"><input type="hidden" id="v4_psk" value="<% nvram_char_to_ascii("", "sg_p4_psk"); %>"><input type="hidden" id="v4_auth" value="<% nvram_get_x("", "sg_p4_auth"); %>"><input type="hidden" id="v4_wpa" value="<% nvram_get_x("", "sg_p4_wpa"); %>"><input type="hidden" id="v4_crypto" value="<% nvram_get_x("", "sg_p4_crypto"); %>"><input type="hidden" id="v4_ch" value="<% nvram_get_x("", "sg_p4_ch"); %>">
++    <input type="hidden" id="cur_ssid" value="<% nvram_char_to_ascii("", "rt_sta_ssid"); %>"><input type="hidden" id="cur_psk" value="<% nvram_char_to_ascii("", "rt_sta_wpa_psk"); %>"><input type="hidden" id="cur_auth" value="<% nvram_get_x("", "rt_sta_auth_mode"); %>"><input type="hidden" id="cur_wpa" value="<% nvram_get_x("", "rt_sta_wpa_mode"); %>"><input type="hidden" id="cur_crypto" value="<% nvram_get_x("", "rt_sta_crypto"); %>"><input type="hidden" id="cur_ch" value="<% nvram_get_x("", "rt_channel"); %>">
++
++    <div class="container-fluid">
++        <div class="row-fluid">
++            <div class="span3">
++                <div class="well sidebar-nav side_nav" style="padding: 0px;">
++                    <ul id="mainMenu" class="clearfix"></ul>
++                    <ul class="clearfix">
++                        <li>
++                            <div id="subMenu" class="accordion"></div>
++                        </li>
++                    </ul>
++                </div>
++            </div>
++
++            <div class="span9">
++                <div class="row-fluid">
++                    <div class="span12">
++                        <div class="box well grad_colour_dark_blue">
++                            <h2 class="box_head round_top"><#menu5_1#> - <#LG_tab#></h2>
++                            <div class="round_bottom">
++                                <div class="row-fluid">
++                                    <div id="tabMenu" class="submenuBlock"></div>
++                                    <div class="alert alert-info" style="margin: 10px;">Ping alone cannot show a slow Wi-Fi link. The router measures real download speed with a short test and counts all traffic on the WAN, so other devices using the internet do not give a false "slow". If the speed is under your minimum <b>twice in a row</b>, it is logged with the likely reason. With <b>Auto-switch</b> on, the router also switches to one of the saved Wi-Fi networks below. It keeps the new Wi-Fi only if it works and is faster, otherwise it goes back to the old one.</div>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">Link status</th></tr>
++                                        <tr><th width="40%">Link</th><td id="lg_state">-</td></tr>
++                                        <tr><th>Last speed test</th><td id="lg_speed">-</td></tr>
++                                        <tr><th>Ping &middot; packet loss</th><td id="lg_ping">-</td></tr>
++                                        <tr><th>Uplink Wi-Fi</th><td id="lg_wifi">-</td></tr>
++                                        <tr><th>Last switch</th><td id="lg_sw">-</td></tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">Settings</th></tr>
++                                        <tr>
++                                            <th width="40%">Watch the link speed?</th>
++                                            <td>
++                                                <select name="sg_enable" class="input">
++                                                    <option value="1" <% nvram_match_x("", "sg_enable", "1", "selected"); %>>Yes</option>
++                                                    <option value="0" <% nvram_match_x("", "sg_enable", "0", "selected"); %>>No</option>
++                                                </select>
++                                            </td>
++                                        </tr>
++                                        <tr>
++                                            <th>Auto-switch to a backup Wi-Fi?</th>
++                                            <td>
++                                                <select name="sg_switch" class="input">
++                                                    <option value="0" <% nvram_match_x("", "sg_switch", "0", "selected"); %>>No, only log it</option>
++                                                    <option value="1" <% nvram_match_x("", "sg_switch", "1", "selected"); %>>Yes</option>
++                                                </select>
++                                            </td>
++                                        </tr>
++                                        <tr>
++                                            <th>Slow when under (MB/s)</th>
++                                            <td><input type="text" id="min_mb" class="input" style="width: 70px;" maxlength="6" value="1.0"/> <span style="color:#888;">1 MB/s = 8 Mbit/s</span></td>
++                                        </tr>
++                                        <tr>
++                                            <th>Routine test every (minutes)</th>
++                                            <td><input type="text" name="sg_interval" class="input" style="width: 70px;" maxlength="4" value="<% nvram_get_x("", "sg_interval"); %>"/> <span style="color:#888;">each test downloads about 5 to 10 MB</span></td>
++                                        </tr>
++                                        <tr>
++                                            <th>Test file (empty = default)</th>
++                                            <td><input type="text" name="sg_url" class="input" style="width: 320px;" maxlength="200" value="<% nvram_get_x("", "sg_url"); %>" placeholder="http://... (plain http, a big file)"/></td>
++                                        </tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="5" style="background-color: #333333;">Saved backup Wi-Fi networks (the first one that is in range and works is used)</th></tr>
++                                        <tr><th>Wi-Fi name</th><th>Security</th><th>Password</th><th>Channel</th><th></th></tr>
++                                        <tr id="row1"><td><input type="text" id="p1_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p1_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p1_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p1_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(1);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(1);"/></td></tr>
++                                        <tr id="row2"><td><input type="text" id="p2_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p2_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p2_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p2_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(2);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(2);"/></td></tr>
++                                        <tr id="row3"><td><input type="text" id="p3_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p3_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p3_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p3_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(3);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(3);"/></td></tr>
++                                        <tr id="row4"><td><input type="text" id="p4_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p4_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p4_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p4_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(4);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(4);"/></td></tr>
++                                    </table>
++
++                                    <table class="table">
++                                        <tr>
++                                            <td style="border: 0 none;">
++                                                <center>
++                                                    <input type="button" class="btn btn-primary" style="width: 219px" onclick="applyRule();" value="<#CTL_apply#>"/>
++                                                    <input type="button" class="btn" style="width: 160px; margin-left: 10px;" onclick="testNow();" value="Save and test now"/>
++                                                </center>
++                                            </td>
++                                        </tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">What happened (newest first)</th></tr>
++                                        <tbody id="lg_events"></tbody>
++                                    </table>
++                                </div>
++                            </div>
++                        </div>
++                    </div>
++                </div>
++            </div>
++        </div>
++    </div>
++
++    </form>
++
++    <div id="footer"></div>
++</div>
++</body>
++</html>
+diff --git a/trunk/user/www/n56u_ribbon_fixed/linkguard_data.asp b/trunk/user/www/n56u_ribbon_fixed/linkguard_data.asp
+new file mode 100644
+index 0000000..b640043
+--- /dev/null
++++ b/trunk/user/www/n56u_ribbon_fixed/linkguard_data.asp
+@@ -0,0 +1 @@
++<% nvram_dump("linkguard.txt",""); %>
 diff --git a/trunk/user/www/n56u_ribbon_fixed/state.js b/trunk/user/www/n56u_ribbon_fixed/state.js
-index 795a2ee..a10ad44 100755
+index 795a2ee..d58416c 100755
 --- a/trunk/user/www/n56u_ribbon_fixed/state.js
 +++ b/trunk/user/www/n56u_ribbon_fixed/state.js
 @@ -85,6 +85,10 @@ function notify_status_vpn_client(vpnc_state){
@@ -2151,6 +2846,35 @@ index 795a2ee..a10ad44 100755
  	bc += '    <td><#General_x_FirmwareVersion_itemname#></td>\n';
  	bc += '    <td><a href="/Advanced_FirmwareUpgrade_Content.asp"><span id="firmver" class="time"></span></a></td>\n';
  	bc += '  </tr>\n';
+@@ -383,7 +400,7 @@ function show_banner(L3){
+ }
+ 
+ var tabtitle = new Array(10);
+-tabtitle[0] = new Array("", "<#menu5_1_1#>", "<#menu5_1_2#>", "<#menu5_1_3#>", "<#menu5_1_4#>", "<#menu5_1_5#>", "<#menu5_1_6#>");
++tabtitle[0] = new Array("", "<#menu5_1_1#>", "<#menu5_1_2#>", "<#menu5_1_3#>", "<#menu5_1_4#>", "<#menu5_1_5#>", "<#menu5_1_6#>", "<#LG_tab#>");
+ tabtitle[1] = new Array("", "<#menu5_1_1#>", "<#menu5_1_2#>", "<#menu5_1_3#>", "<#menu5_1_4#>", "<#menu5_1_5#>", "<#menu5_1_6#>");
+ tabtitle[2] = new Array("", "<#menu5_2_1#>", "<#menu5_2_2#>", "<#menu5_2_3#>", "<#menu5_2_4#>", "<#menu5_2_5#>", "<#menu5_2_6#>");
+ tabtitle[3] = new Array("", "<#menu5_3_1#>", "<#menu5_3_3#>", "<#menu5_3_4#>", "<#menu5_3_5#>", "<#menu5_3_6#>");
+@@ -396,7 +413,7 @@ tabtitle[9] = new Array("", "<#menu5_7_2#>", "<#menu5_7_3#>", "<#menu5_7_5#>", "
+ 
+ //Level 3 Tab title
+ var tablink = new Array(10);
+-tablink[0] = new Array("", "Advanced_Wireless2g_Content.asp", "Advanced_WGuest2g_Content.asp", "Advanced_WMode2g_Content.asp", "Advanced_ACL2g_Content.asp", "Advanced_WSecurity2g_Content.asp", "Advanced_WAdvanced2g_Content.asp");
++tablink[0] = new Array("", "Advanced_Wireless2g_Content.asp", "Advanced_WGuest2g_Content.asp", "Advanced_WMode2g_Content.asp", "Advanced_ACL2g_Content.asp", "Advanced_WSecurity2g_Content.asp", "Advanced_WAdvanced2g_Content.asp", "Advanced_LinkGuard_Content.asp");
+ tablink[1] = new Array("", "Advanced_Wireless_Content.asp", "Advanced_WGuest_Content.asp", "Advanced_WMode_Content.asp", "Advanced_ACL_Content.asp", "Advanced_WSecurity_Content.asp", "Advanced_WAdvanced_Content.asp");
+ tablink[2] = new Array("", "Advanced_LAN_Content.asp", "Advanced_DHCP_Content.asp", "Advanced_GWStaticRoute_Content.asp", "Advanced_IPTV_Content.asp", "Advanced_Switch_Content.asp", "Advanced_WOL_Content.asp");
+ tablink[3] = new Array("", "Advanced_WAN_Content.asp", "Advanced_IPv6_Content.asp", "Advanced_VirtualServer_Content.asp", "Advanced_Exposed_Content.asp", "Advanced_DDNS_Content.asp");
+@@ -476,8 +493,8 @@ function show_menu(L1, L2, L3){
+ 	if(!support_2g_radio()){
+ 		menuL2_link[1] = "";  //remove 2G
+ 		menuL2_title[1] = "";
+-		tabtitle[0].splice(1,6);
+-		tablink[0].splice(1,6);
++		tabtitle[0].splice(1,7);
++		tablink[0].splice(1,7);
+ 		tabtitle[8].splice(1,1);
+ 		tablink[8].splice(1,1);
+ 	}
 @@ -537,7 +554,7 @@ function show_menu(L1, L2, L3){
  		if(menuL2_title[i] == "")
  			continue;
@@ -2176,7 +2900,7 @@ index 795a2ee..a10ad44 100755
  
  	flash_button();
  }
-@@ -647,6 +667,342 @@ function show_loading_obj(){
+@@ -647,6 +667,345 @@ function show_loading_obj(){
  	id_check_status = setTimeout('hideLoading();', 3000);
  }
  
@@ -2294,7 +3018,7 @@ index 795a2ee..a10ad44 100755
 +}
 +
 +function wan_live_show(text){
-+	var $j = jQuery.noConflict(), L = text.split('\n'), p = null, i, c = '#d9534f', txt;
++	var $j = jQuery.noConflict(), L = text.split('\n'), p = null, q = null, i, c = '#d9534f', txt;
 +	for (i = 0; i < L.length; i++) {
 +		if (L[i].charAt(0) == '#') {
 +			p = L[i].split('|');
@@ -2306,7 +3030,10 @@ index 795a2ee..a10ad44 100755
 +	if (new_wan_internet == '1') c = '#5cb85c';
 +	else if (new_wan_internet == '2') c = '#f0ad4e';
 +	txt = '<span style="color:' + c + ';">&#9679;</span> ';
-+	txt += p[1] ? p[1] + ' &middot; ' + wan_fmt_time(+p[2]) : 'not connected';
++	for (i = 0; i < L.length; i++)
++		if (L[i].substr(0, 6) == '#link|')
++			q = L[i].split('|');
++	txt += p[1] ? p[1] + ' &middot; ' + (q && +q[2] > 0 ? '<span style="color:' + (q[1] == 'slow' ? '#d9534f' : '#aaa') + ';">' + (q[2] / 1000).toFixed(1) + ' MB/s</span>' : wan_fmt_time(+p[2])) : 'not connected';
 +	$j('#wan_ip_info').html(txt);
 +	wan_hd.push(+p[3]);
 +	wan_hu.push(+p[4]);
