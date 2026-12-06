@@ -8,6 +8,7 @@ Custom Padavan firmware for the **TP-Link TL-WR845N v4** (MT7628NN, 4 MB flash, 
 - **Quick find**: press **Ctrl+K** (or `/`) on any page, or use the "Find a setting" link in the footer, and type a name like `mac` or `wan` to jump to that settings page.
 - **Device Usage tools**: click a column header to sort, type in the filter box, click an IP or MAC to copy it.
 - **Purple favicon**: a purple Wi-Fi icon in the browser tab.
+- **Link Guard / Backup Wi-Fi**: finds a slow Wi-Fi uplink by measuring real speed (ping alone cannot), logs the likely reason, and can switch to a saved backup Wi-Fi.
 - **Notices**: a banner on every page when the admin or Wi-Fi password is still the default, or the router clock is wrong.
 - **Live extras**: the browser tab title shows the live speed, the status bar has a 2-minute speed graph, and Device Usage can export a CSV file.
 - **Wi-Fi QR code**: scan it from the Network Map to join the Wi-Fi.
@@ -48,18 +49,6 @@ Upgrading from v1 keeps your settings (Wi-Fi, PPPoE, password). Take a **Setting
 
 Settings are nvram keys, e.g. `nvram set wd_fail_time=300 && nvram commit`:
 `wd_enable`, `wd_fail_time`, `wd_wan_retries`, `wd_wan_wait`, `wd_backoff_base`, `wd_backoff_max`, `wd_stable_time`, `wd_boot_grace`.
-
-## Smart Wi-Fi Speed Failover
-
-Open `http://192.168.0.1/Smart_WiFi_Failover.asp` after signing in to configure up to **two backup Wi-Fi networks** for the WISP uplink.
-
-- The settings page saves its `swf_*` fields through Padavan's 2.4 GHz `WLANConfig11b` service table, so the backup profiles and threshold persist in NVRAM. The router downloads a small test file and measures actual throughput in **bytes per second**. ICMP ping success alone does not mark a slow connection as healthy. The result measures the path to the configured test server, so choose a reliable nearby HTTP test file if you want a different destination path measured.
-- Default switch threshold: **1.0 MB/s (8 Mbps)**. Selectable thresholds range from 1.0 to 2.9 MB/s.
-- Default trigger: three consecutive low-speed probes, 120 seconds apart. The router checks each configured backup by throughput before keeping it.
-- When running on a backup, the original primary profile is also tested as a recovery candidate after repeated low-speed samples. If no alternative meets the threshold, the router restores the profile that was active before that switch attempt.
-- The probe file is written to RAM only. It requests the first 256 KiB of a 1 MiB HTTP test file using a Range request; if the server ignores Range, it may transfer the full 1 MiB. At the default 120-second interval, that is about 180 MiB/day when Range is honoured, or up to 720 MiB/day if not. Choose a longer interval on metered connections. Saved Wi-Fi credentials are stored in router NVRAM, so protect the router admin account.
-
-**Single-radio limitation:** this router has one 2.4 GHz radio. When it associates with a backup AP on a different channel, the router's own Wi-Fi clients may briefly disconnect while the radio changes channel. This cannot be eliminated in software on this hardware. WPA/WPA2-Personal (AES/TKIP) and open networks are supported by the backup profile fields.
 
 ## Device Usage
 
@@ -119,6 +108,29 @@ Opening the router in a browser shows a **login page** (dark purple, with the lo
 - **Fallback:** the link "Use browser login" on the page opens the old pop-up.
 - **Not a new password system:** the same admin username and password are checked in the same way. Change the default `admin` password.
 - **Logout** works as before and brings you back to the login page.
+
+## Link Guard (Backup Wi-Fi)
+
+**Advanced Settings → Wireless 2.4GHz → Backup Wi-Fi.** For routers that get their internet from an ISP Wi-Fi (AP-Client mode).
+
+**Why:** the router can ping fine while the real speed is very low, so the normal internet check never says "down". Link Guard measures real speed instead.
+
+**How it works**
+
+1. **Speed test:** it downloads a test file for up to 6 seconds, once an hour (changeable) or sooner when ping looks bad. It also counts all traffic on the WAN, so other devices using the internet do not fake a slow result.
+2. **Slow means twice:** the link is "slow" only if two tests in a row are under your minimum (default **1 MB/s**, which is 8 Mbit/s). The second test runs 20 seconds after the first.
+3. **Reason:** every slow event logs why: weak signal to the ISP, high ping or packet loss, or low speed with good signal (so the limit is at the ISP or its router).
+4. **Auto-switch (off by default):** save up to 4 backup Wi-Fi networks. When the link is slow, it scans, skips networks that are not in range, and tries the first one that is. The new Wi-Fi is kept only if it gets internet within 90 seconds and is faster. If not, the old Wi-Fi is restored. The new setting is saved to flash only after success, so a reboot in the middle also brings the old Wi-Fi back. At most one switch every 30 minutes, and a failed network is skipped for an hour.
+
+Use **Use current** to copy the Wi-Fi you are connected to into a row. The status bar shows the last measured speed after the IP, in red when slow.
+
+**Notes**
+
+- Each test downloads about 5 to 10 MB. On a data-limited ISP, raise the interval or switch it off.
+- The default test file is `http://cachefly.cachefly.net/100mb.test` (plain http, the router has no HTTPS). You can set another.
+- Switching restarts the 2.4GHz Wi-Fi, so your own devices reconnect for a few seconds.
+- A scan briefly interrupts the Wi-Fi, so it only runs when a switch is being considered.
+- This part has not been run on a real router yet. Keep auto-switch off until you have tried the speed test and the log.
 
 ## Notices
 
