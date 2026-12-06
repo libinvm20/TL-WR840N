@@ -38,7 +38,7 @@ jobs:
           cd src
           echo "Applying ../$PATCH_FILE"
           git apply --whitespace=nowarn "../$PATCH_FILE"
-          chmod +x trunk/user/scripts/wan_watchdog.sh trunk/user/scripts/devusage.sh
+          chmod +x trunk/user/scripts/wan_watchdog.sh trunk/user/scripts/devusage.sh trunk/user/scripts/linkguard.sh
 
       - name: Configure (English only, IPSet off)
         run: |
@@ -86,7 +86,7 @@ jobs:
       - name: Check Libin features are inside the image
         run: |
           R=src/trunk/romfs
-          for f in usr/bin/devusage usr/bin/wan_watchdog.sh www/Advanced_DeviceUsage_Content.asp www/device_usage_data.asp www/login.html; do
+          for f in usr/bin/devusage usr/bin/linkguard usr/bin/wan_watchdog.sh www/Advanced_DeviceUsage_Content.asp www/device_usage_data.asp www/Advanced_LinkGuard_Content.asp www/login.html; do
             [ -e "$R/$f" ] && echo "OK  /$f" || echo "::warning::MISSING /$f in image"
           done
 
