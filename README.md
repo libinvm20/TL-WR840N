@@ -122,12 +122,13 @@ Opening the router in a browser shows a **login page** (dark purple, with the lo
 3. **Reason:** every slow event logs why: weak signal to the ISP, high ping or packet loss, or low speed with good signal (so the limit is at the ISP or its router).
 4. **Auto-switch (off by default):** save up to 4 backup Wi-Fi networks. When the link is slow, it scans, skips networks that are not in range, and tries the first one that is. The new Wi-Fi is kept only if it gets internet within 90 seconds and is faster. If not, the old Wi-Fi is restored. The new setting is saved to flash only after success, so a reboot in the middle also brings the old Wi-Fi back. At most one switch every 30 minutes, and a failed network is skipped for an hour.
 
-Use **Use current** to copy the Wi-Fi you are connected to into a row. The status bar shows the last measured speed after the IP, in red when slow.
+Click **Scan** next to a Wi-Fi name to list the networks in range (the same scan the AP-Client page uses, strongest first) and pick one. The name and channel are filled in, then you choose the security type and type the password. Use **Use current** to copy the Wi-Fi you are connected to into a row. The status bar shows the last measured speed after the IP, in red when slow.
 
 **Notes**
 
 - Each test downloads about 5 to 10 MB. On a data-limited ISP, raise the interval or switch it off.
-- The default test file is `http://cachefly.cachefly.net/100mb.test` (plain http, the router has no HTTPS). You can set another.
+- The 100 MB test file lives on the server, not on the router. The router reads it as a stream, throws the data away, and stops after 6 seconds, so no router storage is used.
+- The test server can be chosen on the page: CacheFly CDN (default, with Tele2 as backup), Tele2 (Sweden), OVH (France), ThinkBroadband (UK), or your own plain-http file. Public speed-test services such as Speedtest.net need HTTPS and their own program, which this router does not have.
 - Switching restarts the 2.4GHz Wi-Fi, so your own devices reconnect for a few seconds.
 - A scan briefly interrupts the Wi-Fi, so it only runs when a switch is being considered.
 - This part has not been run on a real router yet. Keep auto-switch off until you have tried the speed test and the log.
