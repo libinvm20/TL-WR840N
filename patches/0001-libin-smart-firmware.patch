@@ -2384,375 +2384,6 @@ index d334383..23c449b 100755
  ZapretWORestrictions=Without restrictions
 +menu5_10_4=Device Usage
 +LG_tab=Backup Wi-Fi
-diff --git a/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
-new file mode 100644
-index 0000000..6993e9f
---- /dev/null
-+++ b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
-@@ -0,0 +1,363 @@
-+<!DOCTYPE html>
-+<html>
-+<head>
-+<title><#Web_Title#> - <#LG_tab#></title>
-+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-+<meta http-equiv="Pragma" content="no-cache">
-+<meta http-equiv="Expires" content="-1">
-+
-+<link rel="shortcut icon" href="images/favicon.ico">
-+<link rel="icon" href="images/favicon.png">
-+<link rel="stylesheet" type="text/css" href="/bootstrap/css/bootstrap.min.css">
-+<link rel="stylesheet" type="text/css" href="/bootstrap/css/main.css">
-+
-+<script type="text/javascript" src="/jquery.js"></script>
-+<script type="text/javascript" src="/state.js"></script>
-+<script type="text/javascript" src="/general.js"></script>
-+<script type="text/javascript" src="/popup.js"></script>
-+<script>
-+
-+<% login_state_hook(); %>
-+
-+/* Backup Wi-Fi / Link Guard page - Libin build */
-+
-+var SEC = {
-+	wpa2aes: ['psk', '2', 'aes', 'WPA2-PSK (AES)'],
-+	wpa2tkip: ['psk', '2', 'tkip', 'WPA2-PSK (TKIP)'],
-+	wpatkip: ['psk', '1', 'tkip', 'WPA-PSK (TKIP)'],
-+	open: ['open', '1', 'aes', 'Open (no password)']
-+};
-+
-+function ascii2str(v){	// undo the router's %XX encoding (bytes above 0x7F arrive as %FFFFFFxx)
-+	var b = [], i, m;
-+	for (i = 0; i < v.length; i++) {
-+		if (v.charAt(i) == '%') {
-+			m = v.substr(i).match(/^%(?:FFFFFF)?([0-9A-Fa-f]{2})/);
-+			if (m) {
-+				b.push(parseInt(m[1], 16));
-+				i += m[0].length - 1;
-+				continue;
-+			}
-+		}
-+		b.push(v.charCodeAt(i));
-+	}
-+	try {
-+		return new TextDecoder('utf-8').decode(new Uint8Array(b));
-+	} catch (e) {
-+		return String.fromCharCode.apply(null, b);
-+	}
-+}
-+
-+function esc(s){
-+	return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-+}
-+
-+function hv(id){
-+	return document.getElementById(id) ? document.getElementById(id).value : '';
-+}
-+
-+function fmt_mbs(k){
-+	return (k / 1000).toFixed(1) + ' MB/s';
-+}
-+
-+function ago(s){
-+	if (s < 90) return s + ' s ago';
-+	if (s < 5400) return Math.round(s / 60) + ' min ago';
-+	return Math.round(s / 3600) + ' h ago';
-+}
-+
-+function sec_key(auth, wpa, cry){
-+	var k;
-+	if (auth == 'open') return 'open';
-+	for (k in SEC)
-+		if (SEC[k][0] == auth && SEC[k][1] == wpa && SEC[k][2] == cry)
-+			return k;
-+	return 'wpa2aes';
-+}
-+
-+function show_status(text){
-+	var L = text.split('\n'), p = null, ev = [], i, st, cls, label, up, e, h = '';
-+	for (i = 0; i < L.length; i++) {
-+		if (L[i].substr(0, 2) == 'E|')
-+			ev.push(L[i].split('|'));
-+		else if (!p && L[i].indexOf('|') > 0)
-+			p = L[i].split('|');
-+	}
-+	st = {ok: ['Good', '#5cb85c'], slow: ['SLOW', '#d9534f'], switched: ['Switched to backup', '#8e44f0'], offline: ['No internet', '#888'], unknown: ['Speed test failed', '#f0ad4e'], starting: ['Starting...', '#888']};
-+	if (!p) {
-+		document.getElementById('lg_state').innerHTML = '<span style="color:#888;">No data yet. Link Guard starts about 2.5 minutes after the router boots, or is switched off.</span>';
-+	} else {
-+		label = st[p[0]] || [p[0], '#888'];
-+		up = +p[9] || 0;
-+		document.getElementById('lg_state').innerHTML = '<span style="color:' + label[1] + ';">&#9679;</span> <b>' + label[0] + '</b>';
-+		document.getElementById('lg_speed').innerHTML = (+p[1] > 0 ? fmt_mbs(+p[1]) : '-') + (+p[6] ? ' <span style="color:#888;">(' + ago(Math.max(0, up - p[6])) + ')</span>' : '');
-+		document.getElementById('lg_ping').innerHTML = (+p[2] || p[0] == 'ok' ? p[2] + ' ms &middot; ' + p[3] + '% loss' : '-');
-+		document.getElementById('lg_wifi').innerHTML = esc(p[5] || '-') + (p[4] ? ' <span style="color:#888;">(' + esc(p[4]) + ' dBm)</span>' : '');
-+		document.getElementById('lg_sw').innerHTML = p[7] ? ago(Math.max(0, up - p[7])) : 'never';
-+	}
-+	for (i = ev.length - 1; i >= 0; i--)
-+		h += '<tr><td style="white-space:nowrap; color:#888; width:110px;">' + esc(ev[i][1]) + '</td><td>' + esc(ev[i].slice(2).join('|')) + '</td></tr>';
-+	document.getElementById('lg_events').innerHTML = h || '<tr><td colspan="2" style="color:#888;">No events yet.</td></tr>';
-+}
-+
-+function poll(){
-+	var $j = jQuery.noConflict();
-+	if (document.hidden) {
-+		setTimeout(poll, 5000);
-+		return;
-+	}
-+	$j.ajax({
-+		type: 'get',
-+		url: '/linkguard_data.asp',
-+		dataType: 'text',
-+		cache: true,
-+		success: show_status,
-+		complete: function(){ setTimeout(poll, 5000); }
-+	});
-+}
-+
-+function load_rows(){
-+	var n, k, auth, wpa, cry;
-+	for (n = 1; n <= 4; n++) {
-+		document.getElementById('p' + n + '_ssid').value = ascii2str(hv('v' + n + '_ssid'));
-+		document.getElementById('p' + n + '_psk').value = ascii2str(hv('v' + n + '_psk'));
-+		document.getElementById('p' + n + '_ch').value = hv('v' + n + '_ch');
-+		auth = hv('v' + n + '_auth') || 'psk'; wpa = hv('v' + n + '_wpa') || '2'; cry = hv('v' + n + '_crypto') || 'aes';
-+		document.getElementById('p' + n + '_sec').value = sec_key(auth, wpa, cry);
-+	}
-+}
-+
-+function use_current(n){
-+	document.getElementById('p' + n + '_ssid').value = ascii2str(hv('cur_ssid'));
-+	document.getElementById('p' + n + '_psk').value = ascii2str(hv('cur_psk'));
-+	document.getElementById('p' + n + '_ch').value = hv('cur_ch') == '0' ? '' : hv('cur_ch');
-+	document.getElementById('p' + n + '_sec').value = sec_key(hv('cur_auth'), hv('cur_wpa'), hv('cur_crypto'));
-+}
-+
-+function clear_row(n){
-+	document.getElementById('p' + n + '_ssid').value = '';
-+	document.getElementById('p' + n + '_psk').value = '';
-+	document.getElementById('p' + n + '_ch').value = '';
-+}
-+
-+function setf(name, v){
-+	document.form[name].value = v;
-+}
-+
-+function bad(msg, el){
-+	alert(msg);
-+	if (el) el.focus();
-+	return false;
-+}
-+
-+function check_and_fill(){
-+	var n, ssid, sec, psk, ch, mb, iv;
-+	mb = parseFloat(document.getElementById('min_mb').value);
-+	if (isNaN(mb) || mb < 0.1 || mb > 100)
-+		return bad('Minimum speed must be between 0.1 and 100 MB/s.', document.getElementById('min_mb'));
-+	iv = parseInt(document.form.sg_interval.value, 10);
-+	if (isNaN(iv) || iv < 5 || iv > 1440)
-+		return bad('Test interval must be between 5 and 1440 minutes.', document.form.sg_interval);
-+	setf('sg_min', Math.round(mb * 1000));
-+	for (n = 1; n <= 4; n++) {
-+		ssid = document.getElementById('p' + n + '_ssid').value;
-+		sec = document.getElementById('p' + n + '_sec').value;
-+		psk = document.getElementById('p' + n + '_psk').value;
-+		ch = document.getElementById('p' + n + '_ch').value.replace(/\s/g, '');
-+		if (ssid == '') {
-+			setf('sg_p' + n + '_ssid', ''); setf('sg_p' + n + '_psk', ''); setf('sg_p' + n + '_ch', '');
-+			continue;
-+		}
-+		if (ssid.length > 32)
-+			return bad('Wi-Fi name ' + n + ' is longer than 32 characters.', document.getElementById('p' + n + '_ssid'));
-+		if (sec != 'open' && (psk.length < 8 || psk.length > 64))
-+			return bad('Password ' + n + ' must have 8 to 64 characters.', document.getElementById('p' + n + '_psk'));
-+		if (ch != '' && !(/^[0-9]+$/.test(ch) && +ch >= 1 && +ch <= 14))
-+			return bad('Channel ' + n + ' must be empty or a number from 1 to 14.', document.getElementById('p' + n + '_ch'));
-+		setf('sg_p' + n + '_ssid', ssid);
-+		setf('sg_p' + n + '_auth', SEC[sec][0]);
-+		setf('sg_p' + n + '_wpa', SEC[sec][1]);
-+		setf('sg_p' + n + '_crypto', SEC[sec][2]);
-+		setf('sg_p' + n + '_psk', sec == 'open' ? '' : psk);
-+		setf('sg_p' + n + '_ch', ch);
-+	}
-+	return true;
-+}
-+
-+function submit_now(){
-+	showLoading();
-+	document.form.action_mode.value = " Apply ";
-+	document.form.current_page.value = "/Advanced_LinkGuard_Content.asp";
-+	document.form.next_page.value = "";
-+	document.form.submit();
-+}
-+
-+function applyRule(){
-+	setf('sg_test_now', '0');
-+	if (check_and_fill())
-+		submit_now();
-+}
-+
-+function testNow(){
-+	if (!check_and_fill())
-+		return;
-+	setf('sg_test_now', '1');
-+	submit_now();
-+}
-+
-+function done_validating(action){
-+	refreshpage();
-+}
-+
-+function initial(){
-+	show_banner(1);
-+	show_menu(5,1,7);
-+	show_footer();
-+	load_body();
-+	load_rows();
-+	document.getElementById('min_mb').value = (parseInt(document.form.sg_min.value, 10) / 1000 || 1).toFixed(1);
-+	poll();
-+}
-+</script>
-+</head>
-+<body onload="initial();" onunLoad="return unload_body();">
-+
-+<div class="wrapper">
-+    <div class="container-fluid" style="padding-right: 0px">
-+        <div class="row-fluid">
-+            <div class="span3"><center><div id="logo"></div></center></div>
-+            <div class="span9" >
-+                <div id="TopBanner"></div>
-+            </div>
-+        </div>
-+    </div>
-+
-+    <div id="Loading" class="popup_bg"></div>
-+
-+    <iframe name="hidden_frame" id="hidden_frame" src="" width="0" height="0" frameborder="0"></iframe>
-+    <form method="post" name="form" id="ruleForm" action="/start_apply.htm" target="hidden_frame">
-+    <input type="hidden" name="current_page" value="Advanced_LinkGuard_Content.asp">
-+    <input type="hidden" name="next_page" value="">
-+    <input type="hidden" name="next_host" value="">
-+    <input type="hidden" name="sid_list" value="General;">
-+    <input type="hidden" name="group_id" value="">
-+    <input type="hidden" name="action_mode" value="">
-+    <input type="hidden" name="action_script" value="">
-+    <input type="hidden" name="sg_min" value="<% nvram_get_x("", "sg_min"); %>">
-+    <input type="hidden" name="sg_test_now" value="0">
-+    <input type="hidden" name="sg_p1_ssid" value=""><input type="hidden" name="sg_p1_auth" value=""><input type="hidden" name="sg_p1_wpa" value=""><input type="hidden" name="sg_p1_crypto" value=""><input type="hidden" name="sg_p1_psk" value=""><input type="hidden" name="sg_p1_ch" value="">
-+    <input type="hidden" name="sg_p2_ssid" value=""><input type="hidden" name="sg_p2_auth" value=""><input type="hidden" name="sg_p2_wpa" value=""><input type="hidden" name="sg_p2_crypto" value=""><input type="hidden" name="sg_p2_psk" value=""><input type="hidden" name="sg_p2_ch" value="">
-+    <input type="hidden" name="sg_p3_ssid" value=""><input type="hidden" name="sg_p3_auth" value=""><input type="hidden" name="sg_p3_wpa" value=""><input type="hidden" name="sg_p3_crypto" value=""><input type="hidden" name="sg_p3_psk" value=""><input type="hidden" name="sg_p3_ch" value="">
-+    <input type="hidden" name="sg_p4_ssid" value=""><input type="hidden" name="sg_p4_auth" value=""><input type="hidden" name="sg_p4_wpa" value=""><input type="hidden" name="sg_p4_crypto" value=""><input type="hidden" name="sg_p4_psk" value=""><input type="hidden" name="sg_p4_ch" value="">
-+    <!-- saved values, read by the page script -->
-+    <input type="hidden" id="v1_ssid" value="<% nvram_char_to_ascii("", "sg_p1_ssid"); %>"><input type="hidden" id="v1_psk" value="<% nvram_char_to_ascii("", "sg_p1_psk"); %>"><input type="hidden" id="v1_auth" value="<% nvram_get_x("", "sg_p1_auth"); %>"><input type="hidden" id="v1_wpa" value="<% nvram_get_x("", "sg_p1_wpa"); %>"><input type="hidden" id="v1_crypto" value="<% nvram_get_x("", "sg_p1_crypto"); %>"><input type="hidden" id="v1_ch" value="<% nvram_get_x("", "sg_p1_ch"); %>">
-+    <input type="hidden" id="v2_ssid" value="<% nvram_char_to_ascii("", "sg_p2_ssid"); %>"><input type="hidden" id="v2_psk" value="<% nvram_char_to_ascii("", "sg_p2_psk"); %>"><input type="hidden" id="v2_auth" value="<% nvram_get_x("", "sg_p2_auth"); %>"><input type="hidden" id="v2_wpa" value="<% nvram_get_x("", "sg_p2_wpa"); %>"><input type="hidden" id="v2_crypto" value="<% nvram_get_x("", "sg_p2_crypto"); %>"><input type="hidden" id="v2_ch" value="<% nvram_get_x("", "sg_p2_ch"); %>">
-+    <input type="hidden" id="v3_ssid" value="<% nvram_char_to_ascii("", "sg_p3_ssid"); %>"><input type="hidden" id="v3_psk" value="<% nvram_char_to_ascii("", "sg_p3_psk"); %>"><input type="hidden" id="v3_auth" value="<% nvram_get_x("", "sg_p3_auth"); %>"><input type="hidden" id="v3_wpa" value="<% nvram_get_x("", "sg_p3_wpa"); %>"><input type="hidden" id="v3_crypto" value="<% nvram_get_x("", "sg_p3_crypto"); %>"><input type="hidden" id="v3_ch" value="<% nvram_get_x("", "sg_p3_ch"); %>">
-+    <input type="hidden" id="v4_ssid" value="<% nvram_char_to_ascii("", "sg_p4_ssid"); %>"><input type="hidden" id="v4_psk" value="<% nvram_char_to_ascii("", "sg_p4_psk"); %>"><input type="hidden" id="v4_auth" value="<% nvram_get_x("", "sg_p4_auth"); %>"><input type="hidden" id="v4_wpa" value="<% nvram_get_x("", "sg_p4_wpa"); %>"><input type="hidden" id="v4_crypto" value="<% nvram_get_x("", "sg_p4_crypto"); %>"><input type="hidden" id="v4_ch" value="<% nvram_get_x("", "sg_p4_ch"); %>">
-+    <input type="hidden" id="cur_ssid" value="<% nvram_char_to_ascii("", "rt_sta_ssid"); %>"><input type="hidden" id="cur_psk" value="<% nvram_char_to_ascii("", "rt_sta_wpa_psk"); %>"><input type="hidden" id="cur_auth" value="<% nvram_get_x("", "rt_sta_auth_mode"); %>"><input type="hidden" id="cur_wpa" value="<% nvram_get_x("", "rt_sta_wpa_mode"); %>"><input type="hidden" id="cur_crypto" value="<% nvram_get_x("", "rt_sta_crypto"); %>"><input type="hidden" id="cur_ch" value="<% nvram_get_x("", "rt_channel"); %>">
-+
-+    <div class="container-fluid">
-+        <div class="row-fluid">
-+            <div class="span3">
-+                <div class="well sidebar-nav side_nav" style="padding: 0px;">
-+                    <ul id="mainMenu" class="clearfix"></ul>
-+                    <ul class="clearfix">
-+                        <li>
-+                            <div id="subMenu" class="accordion"></div>
-+                        </li>
-+                    </ul>
-+                </div>
-+            </div>
-+
-+            <div class="span9">
-+                <div class="row-fluid">
-+                    <div class="span12">
-+                        <div class="box well grad_colour_dark_blue">
-+                            <h2 class="box_head round_top"><#menu5_1#> - <#LG_tab#></h2>
-+                            <div class="round_bottom">
-+                                <div class="row-fluid">
-+                                    <div id="tabMenu" class="submenuBlock"></div>
-+                                    <div class="alert alert-info" style="margin: 10px;">Ping alone cannot show a slow Wi-Fi link. The router measures real download speed with a short test and counts all traffic on the WAN, so other devices using the internet do not give a false "slow". If the speed is under your minimum <b>twice in a row</b>, it is logged with the likely reason. With <b>Auto-switch</b> on, the router also switches to one of the saved Wi-Fi networks below. It keeps the new Wi-Fi only if it works and is faster, otherwise it goes back to the old one.</div>
-+
-+                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
-+                                        <tr><th colspan="2" style="background-color: #333333;">Link status</th></tr>
-+                                        <tr><th width="40%">Link</th><td id="lg_state">-</td></tr>
-+                                        <tr><th>Last speed test</th><td id="lg_speed">-</td></tr>
-+                                        <tr><th>Ping &middot; packet loss</th><td id="lg_ping">-</td></tr>
-+                                        <tr><th>Uplink Wi-Fi</th><td id="lg_wifi">-</td></tr>
-+                                        <tr><th>Last switch</th><td id="lg_sw">-</td></tr>
-+                                    </table>
-+
-+                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
-+                                        <tr><th colspan="2" style="background-color: #333333;">Settings</th></tr>
-+                                        <tr>
-+                                            <th width="40%">Watch the link speed?</th>
-+                                            <td>
-+                                                <select name="sg_enable" class="input">
-+                                                    <option value="1" <% nvram_match_x("", "sg_enable", "1", "selected"); %>>Yes</option>
-+                                                    <option value="0" <% nvram_match_x("", "sg_enable", "0", "selected"); %>>No</option>
-+                                                </select>
-+                                            </td>
-+                                        </tr>
-+                                        <tr>
-+                                            <th>Auto-switch to a backup Wi-Fi?</th>
-+                                            <td>
-+                                                <select name="sg_switch" class="input">
-+                                                    <option value="0" <% nvram_match_x("", "sg_switch", "0", "selected"); %>>No, only log it</option>
-+                                                    <option value="1" <% nvram_match_x("", "sg_switch", "1", "selected"); %>>Yes</option>
-+                                                </select>
-+                                            </td>
-+                                        </tr>
-+                                        <tr>
-+                                            <th>Slow when under (MB/s)</th>
-+                                            <td><input type="text" id="min_mb" class="input" style="width: 70px;" maxlength="6" value="1.0"/> <span style="color:#888;">1 MB/s = 8 Mbit/s</span></td>
-+                                        </tr>
-+                                        <tr>
-+                                            <th>Routine test every (minutes)</th>
-+                                            <td><input type="text" name="sg_interval" class="input" style="width: 70px;" maxlength="4" value="<% nvram_get_x("", "sg_interval"); %>"/> <span style="color:#888;">each test downloads about 5 to 10 MB</span></td>
-+                                        </tr>
-+                                        <tr>
-+                                            <th>Test file (empty = default)</th>
-+                                            <td><input type="text" name="sg_url" class="input" style="width: 320px;" maxlength="200" value="<% nvram_get_x("", "sg_url"); %>" placeholder="http://... (plain http, a big file)"/></td>
-+                                        </tr>
-+                                    </table>
-+
-+                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
-+                                        <tr><th colspan="5" style="background-color: #333333;">Saved backup Wi-Fi networks (the first one that is in range and works is used)</th></tr>
-+                                        <tr><th>Wi-Fi name</th><th>Security</th><th>Password</th><th>Channel</th><th></th></tr>
-+                                        <tr id="row1"><td><input type="text" id="p1_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p1_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p1_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p1_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(1);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(1);"/></td></tr>
-+                                        <tr id="row2"><td><input type="text" id="p2_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p2_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p2_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p2_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(2);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(2);"/></td></tr>
-+                                        <tr id="row3"><td><input type="text" id="p3_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p3_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p3_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p3_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(3);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(3);"/></td></tr>
-+                                        <tr id="row4"><td><input type="text" id="p4_ssid" class="input" style="width:150px;" maxlength="32"/></td><td><select id="p4_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p4_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p4_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(4);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(4);"/></td></tr>
-+                                    </table>
-+
-+                                    <table class="table">
-+                                        <tr>
-+                                            <td style="border: 0 none;">
-+                                                <center>
-+                                                    <input type="button" class="btn btn-primary" style="width: 219px" onclick="applyRule();" value="<#CTL_apply#>"/>
-+                                                    <input type="button" class="btn" style="width: 160px; margin-left: 10px;" onclick="testNow();" value="Save and test now"/>
-+                                                </center>
-+                                            </td>
-+                                        </tr>
-+                                    </table>
-+
-+                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
-+                                        <tr><th colspan="2" style="background-color: #333333;">What happened (newest first)</th></tr>
-+                                        <tbody id="lg_events"></tbody>
-+                                    </table>
-+                                </div>
-+                            </div>
-+                        </div>
-+                    </div>
-+                </div>
-+            </div>
-+        </div>
-+    </div>
-+
-+    </form>
-+
-+    <div id="footer"></div>
-+</div>
-+</body>
-+</html>
 diff --git a/trunk/user/www/n56u_ribbon_fixed/linkguard_data.asp b/trunk/user/www/n56u_ribbon_fixed/linkguard_data.asp
 new file mode 100644
 index 0000000..b640043
@@ -3246,3 +2877,460 @@ index 795a2ee..d58416c 100755
  function submit_language(){
  	if($("select_lang").value != $("preferred_lang").value){
  		showLoading();
+diff --git a/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
+new file mode 100644
+index 0000000..5fe24be
+--- /dev/null
++++ b/trunk/user/www/n56u_ribbon_fixed/Advanced_LinkGuard_Content.asp
+@@ -0,0 +1,451 @@
++<!DOCTYPE html>
++<html>
++<head>
++<title><#Web_Title#> - <#LG_tab#></title>
++<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
++<meta http-equiv="Pragma" content="no-cache">
++<meta http-equiv="Expires" content="-1">
++
++<link rel="shortcut icon" href="images/favicon.ico">
++<link rel="icon" href="images/favicon.png">
++<link rel="stylesheet" type="text/css" href="/bootstrap/css/bootstrap.min.css">
++<link rel="stylesheet" type="text/css" href="/bootstrap/css/main.css">
++
++<script type="text/javascript" src="/jquery.js"></script>
++<script type="text/javascript" src="/state.js"></script>
++<script type="text/javascript" src="/general.js"></script>
++<script type="text/javascript" src="/popup.js"></script>
++<script>
++
++<% login_state_hook(); %>
++
++/* Backup Wi-Fi / Link Guard page - Libin build */
++
++var SEC = {
++	wpa2aes: ['psk', '2', 'aes', 'WPA2-PSK (AES)'],
++	wpa2tkip: ['psk', '2', 'tkip', 'WPA2-PSK (TKIP)'],
++	wpatkip: ['psk', '1', 'tkip', 'WPA-PSK (TKIP)'],
++	open: ['open', '1', 'aes', 'Open (no password)']
++};
++
++function ascii2str(v){	// undo the router's %XX encoding (bytes above 0x7F arrive as %FFFFFFxx)
++	var b = [], i, m;
++	for (i = 0; i < v.length; i++) {
++		if (v.charAt(i) == '%') {
++			m = v.substr(i).match(/^%(?:FFFFFF)?([0-9A-Fa-f]{2})/);
++			if (m) {
++				b.push(parseInt(m[1], 16));
++				i += m[0].length - 1;
++				continue;
++			}
++		}
++		b.push(v.charCodeAt(i));
++	}
++	try {
++		return new TextDecoder('utf-8').decode(new Uint8Array(b));
++	} catch (e) {
++		return String.fromCharCode.apply(null, b);
++	}
++}
++
++function esc(s){
++	return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
++}
++
++function hv(id){
++	return document.getElementById(id) ? document.getElementById(id).value : '';
++}
++
++function fmt_mbs(k){
++	return (k / 1000).toFixed(1) + ' MB/s';
++}
++
++function ago(s){
++	if (s < 90) return s + ' s ago';
++	if (s < 5400) return Math.round(s / 60) + ' min ago';
++	return Math.round(s / 3600) + ' h ago';
++}
++
++function sec_key(auth, wpa, cry){
++	var k;
++	if (auth == 'open') return 'open';
++	for (k in SEC)
++		if (SEC[k][0] == auth && SEC[k][1] == wpa && SEC[k][2] == cry)
++			return k;
++	return 'wpa2aes';
++}
++
++function show_status(text){
++	var L = text.split('\n'), p = null, ev = [], i, st, cls, label, up, e, h = '';
++	for (i = 0; i < L.length; i++) {
++		if (L[i].substr(0, 2) == 'E|')
++			ev.push(L[i].split('|'));
++		else if (!p && L[i].indexOf('|') > 0)
++			p = L[i].split('|');
++	}
++	st = {ok: ['Good', '#5cb85c'], slow: ['SLOW', '#d9534f'], switched: ['Switched to backup', '#8e44f0'], offline: ['No internet', '#888'], unknown: ['Speed test failed', '#f0ad4e'], starting: ['Starting...', '#888']};
++	if (!p) {
++		document.getElementById('lg_state').innerHTML = '<span style="color:#888;">No data yet. Link Guard starts about 2.5 minutes after the router boots, or is switched off.</span>';
++	} else {
++		label = st[p[0]] || [p[0], '#888'];
++		up = +p[9] || 0;
++		document.getElementById('lg_state').innerHTML = '<span style="color:' + label[1] + ';">&#9679;</span> <b>' + label[0] + '</b>';
++		document.getElementById('lg_speed').innerHTML = (+p[1] > 0 ? fmt_mbs(+p[1]) : '-') + (+p[6] ? ' <span style="color:#888;">(' + ago(Math.max(0, up - p[6])) + ')</span>' : '');
++		document.getElementById('lg_ping').innerHTML = (+p[2] || p[0] == 'ok' ? p[2] + ' ms &middot; ' + p[3] + '% loss' : '-');
++		document.getElementById('lg_wifi').innerHTML = esc(p[5] || '-') + (p[4] ? ' <span style="color:#888;">(' + esc(p[4]) + ' dBm)</span>' : '');
++		document.getElementById('lg_sw').innerHTML = p[7] ? ago(Math.max(0, up - p[7])) : 'never';
++	}
++	for (i = ev.length - 1; i >= 0; i--)
++		h += '<tr><td style="white-space:nowrap; color:#888; width:110px;">' + esc(ev[i][1]) + '</td><td>' + esc(ev[i].slice(2).join('|')) + '</td></tr>';
++	document.getElementById('lg_events').innerHTML = h || '<tr><td colspan="2" style="color:#888;">No events yet.</td></tr>';
++}
++
++function poll(){
++	var $j = jQuery.noConflict();
++	if (document.hidden) {
++		setTimeout(poll, 5000);
++		return;
++	}
++	$j.ajax({
++		type: 'get',
++		url: '/linkguard_data.asp',
++		dataType: 'text',
++		cache: true,
++		success: show_status,
++		complete: function(){ setTimeout(poll, 5000); }
++	});
++}
++
++var scan_row = 0, scan_list = [], wds_aplist = '';
++
++function close_scan(){
++	var o = document.getElementById('scan_box');
++	if (o)
++		o.parentNode.removeChild(o);
++}
++
++function show_scan(){
++	var L = [], i, a, h = '', sel;
++	if (typeof wds_aplist == 'object' && wds_aplist)
++		for (i = 0; i < wds_aplist.length; i++)
++			if (wds_aplist[i] && wds_aplist[i][0] && wds_aplist[i][1])
++				L.push(wds_aplist[i]);
++	L.sort(function(x, y){ return (+y[3]) - (+x[3]); });
++	scan_list = L;
++	for (i = 0; i < L.length; i++) {
++		a = L[i];
++		h += '<div style="padding:8px 14px; cursor:pointer; border-bottom:1px solid #333;" onmouseover="this.style.background=\'#2d2442\'" onmouseout="this.style.background=\'transparent\'" onclick="pick_scan(' + i + ');"><b>' + esc(ascii2str(a[0])) + '</b> <span style="color:#888; font-size:12px;">&middot; channel ' + esc(a[2]) + ' &middot; signal ' + esc(a[3]) + '%</span></div>';
++	}
++	if (!h)
++		h = '<div style="padding:14px; color:#888;">No Wi-Fi networks found.</div>';
++	sel = document.getElementById('scan_list');
++	if (sel)
++		sel.innerHTML = h;
++}
++
++function do_scan(){
++	var $j = jQuery.noConflict();
++	document.getElementById('scan_list').innerHTML = '<div style="padding:18px; text-align:center;"><img src="/bootstrap/img/ajax-loader.gif"> <span style="color:#888;">Scanning (a few seconds)...</span></div>';
++	wds_aplist = '';
++	$j.ajax({
++		url: '/wds_aplist_2g.asp',
++		dataType: 'script',
++		cache: false,
++		error: function(){ document.getElementById('scan_list').innerHTML = '<div style="padding:14px; color:#d9534f;">Scan failed. Try again.</div>'; },
++		success: show_scan
++	});
++}
++
++function scan_for(n){
++	var o;
++	scan_row = n;
++	close_scan();
++	o = document.createElement('div');
++	o.id = 'scan_box';
++	o.style.cssText = 'position:fixed; left:0; top:0; right:0; bottom:0; z-index:9998; background:rgba(0,0,0,.65); padding-top:10vh;';
++	o.innerHTML = '<div style="width:460px; max-width:92%; margin:0 auto; background:#262626; border:1px solid #4b3a7a; border-radius:10px; box-shadow:0 20px 50px rgba(0,0,0,.6); overflow:hidden;"><div style="padding:10px 14px; border-bottom:1px solid #3a3a3a; font-weight:600;">Choose a Wi-Fi network <span style="float:right; font-weight:normal;"><a href="javascript:do_scan();">Scan again</a> &nbsp; <a href="javascript:close_scan();">Close</a></span></div><div id="scan_list" style="max-height:55vh; overflow:auto;"></div></div>';
++	o.onclick = function(e){ if (e.target == o) close_scan(); };
++	document.body.appendChild(o);
++	do_scan();
++}
++
++function pick_scan(i){
++	var a = scan_list[i];
++	document.getElementById('p' + scan_row + '_ssid').value = ascii2str(a[0]);
++	if (+a[2] > 0)
++		document.getElementById('p' + scan_row + '_ch').value = a[2];
++	close_scan();
++	document.getElementById('p' + scan_row + '_psk').focus();
++}
++
++var PRESETS = {
++	'': '',
++	cachefly: 'http://cachefly.cachefly.net/100mb.test',
++	tele2: 'http://speedtest.tele2.net/10MB.zip',
++	ovh: 'http://proof.ovh.net/files/100Mb.dat',
++	tbb: 'http://ipv4.download.thinkbroadband.com/100MB.zip'
++};
++
++function preset_changed(){
++	var v = document.getElementById('url_preset').value;
++	if (v != 'custom')
++		document.form.sg_url.value = PRESETS[v];
++}
++
++function load_rows(){
++	var n, k, auth, wpa, cry;
++	for (n = 1; n <= 4; n++) {
++		document.getElementById('p' + n + '_ssid').value = ascii2str(hv('v' + n + '_ssid'));
++		document.getElementById('p' + n + '_psk').value = ascii2str(hv('v' + n + '_psk'));
++		document.getElementById('p' + n + '_ch').value = hv('v' + n + '_ch');
++		auth = hv('v' + n + '_auth') || 'psk'; wpa = hv('v' + n + '_wpa') || '2'; cry = hv('v' + n + '_crypto') || 'aes';
++		document.getElementById('p' + n + '_sec').value = sec_key(auth, wpa, cry);
++	}
++}
++
++function use_current(n){
++	document.getElementById('p' + n + '_ssid').value = ascii2str(hv('cur_ssid'));
++	document.getElementById('p' + n + '_psk').value = ascii2str(hv('cur_psk'));
++	document.getElementById('p' + n + '_ch').value = hv('cur_ch') == '0' ? '' : hv('cur_ch');
++	document.getElementById('p' + n + '_sec').value = sec_key(hv('cur_auth'), hv('cur_wpa'), hv('cur_crypto'));
++}
++
++function clear_row(n){
++	document.getElementById('p' + n + '_ssid').value = '';
++	document.getElementById('p' + n + '_psk').value = '';
++	document.getElementById('p' + n + '_ch').value = '';
++}
++
++function setf(name, v){
++	document.form[name].value = v;
++}
++
++function bad(msg, el){
++	alert(msg);
++	if (el) el.focus();
++	return false;
++}
++
++function check_and_fill(){
++	var n, ssid, sec, psk, ch, mb, iv;
++	mb = parseFloat(document.getElementById('min_mb').value);
++	if (isNaN(mb) || mb < 0.1 || mb > 100)
++		return bad('Minimum speed must be between 0.1 and 100 MB/s.', document.getElementById('min_mb'));
++	iv = parseInt(document.form.sg_interval.value, 10);
++	if (isNaN(iv) || iv < 5 || iv > 1440)
++		return bad('Test interval must be between 5 and 1440 minutes.', document.form.sg_interval);
++	setf('sg_min', Math.round(mb * 1000));
++	for (n = 1; n <= 4; n++) {
++		ssid = document.getElementById('p' + n + '_ssid').value;
++		sec = document.getElementById('p' + n + '_sec').value;
++		psk = document.getElementById('p' + n + '_psk').value;
++		ch = document.getElementById('p' + n + '_ch').value.replace(/\s/g, '');
++		if (ssid == '') {
++			setf('sg_p' + n + '_ssid', ''); setf('sg_p' + n + '_psk', ''); setf('sg_p' + n + '_ch', '');
++			continue;
++		}
++		if (ssid.length > 32)
++			return bad('Wi-Fi name ' + n + ' is longer than 32 characters.', document.getElementById('p' + n + '_ssid'));
++		if (sec != 'open' && (psk.length < 8 || psk.length > 64))
++			return bad('Password ' + n + ' must have 8 to 64 characters.', document.getElementById('p' + n + '_psk'));
++		if (ch != '' && !(/^[0-9]+$/.test(ch) && +ch >= 1 && +ch <= 14))
++			return bad('Channel ' + n + ' must be empty or a number from 1 to 14.', document.getElementById('p' + n + '_ch'));
++		setf('sg_p' + n + '_ssid', ssid);
++		setf('sg_p' + n + '_auth', SEC[sec][0]);
++		setf('sg_p' + n + '_wpa', SEC[sec][1]);
++		setf('sg_p' + n + '_crypto', SEC[sec][2]);
++		setf('sg_p' + n + '_psk', sec == 'open' ? '' : psk);
++		setf('sg_p' + n + '_ch', ch);
++	}
++	return true;
++}
++
++function submit_now(){
++	showLoading();
++	document.form.action_mode.value = " Apply ";
++	document.form.current_page.value = "/Advanced_LinkGuard_Content.asp";
++	document.form.next_page.value = "";
++	document.form.submit();
++}
++
++function applyRule(){
++	setf('sg_test_now', '0');
++	if (check_and_fill())
++		submit_now();
++}
++
++function testNow(){
++	if (!check_and_fill())
++		return;
++	setf('sg_test_now', '1');
++	submit_now();
++}
++
++function done_validating(action){
++	refreshpage();
++}
++
++function initial(){
++	show_banner(1);
++	show_menu(5,1,7);
++	show_footer();
++	load_body();
++	load_rows();
++	(function(){ var u = document.form.sg_url.value, k, f = 'custom'; for (k in PRESETS) if (PRESETS[k] == u) f = k; document.getElementById('url_preset').value = f; })();
++	document.getElementById('min_mb').value = (parseInt(document.form.sg_min.value, 10) / 1000 || 1).toFixed(1);
++	poll();
++}
++</script>
++</head>
++<body onload="initial();" onunLoad="return unload_body();">
++
++<div class="wrapper">
++    <div class="container-fluid" style="padding-right: 0px">
++        <div class="row-fluid">
++            <div class="span3"><center><div id="logo"></div></center></div>
++            <div class="span9" >
++                <div id="TopBanner"></div>
++            </div>
++        </div>
++    </div>
++
++    <div id="Loading" class="popup_bg"></div>
++
++    <iframe name="hidden_frame" id="hidden_frame" src="" width="0" height="0" frameborder="0"></iframe>
++    <form method="post" name="form" id="ruleForm" action="/start_apply.htm" target="hidden_frame">
++    <input type="hidden" name="current_page" value="Advanced_LinkGuard_Content.asp">
++    <input type="hidden" name="next_page" value="">
++    <input type="hidden" name="next_host" value="">
++    <input type="hidden" name="sid_list" value="General;">
++    <input type="hidden" name="group_id" value="">
++    <input type="hidden" name="action_mode" value="">
++    <input type="hidden" name="action_script" value="">
++    <input type="hidden" name="sg_min" value="<% nvram_get_x("", "sg_min"); %>">
++    <input type="hidden" name="sg_test_now" value="0">
++    <input type="hidden" name="sg_p1_ssid" value=""><input type="hidden" name="sg_p1_auth" value=""><input type="hidden" name="sg_p1_wpa" value=""><input type="hidden" name="sg_p1_crypto" value=""><input type="hidden" name="sg_p1_psk" value=""><input type="hidden" name="sg_p1_ch" value="">
++    <input type="hidden" name="sg_p2_ssid" value=""><input type="hidden" name="sg_p2_auth" value=""><input type="hidden" name="sg_p2_wpa" value=""><input type="hidden" name="sg_p2_crypto" value=""><input type="hidden" name="sg_p2_psk" value=""><input type="hidden" name="sg_p2_ch" value="">
++    <input type="hidden" name="sg_p3_ssid" value=""><input type="hidden" name="sg_p3_auth" value=""><input type="hidden" name="sg_p3_wpa" value=""><input type="hidden" name="sg_p3_crypto" value=""><input type="hidden" name="sg_p3_psk" value=""><input type="hidden" name="sg_p3_ch" value="">
++    <input type="hidden" name="sg_p4_ssid" value=""><input type="hidden" name="sg_p4_auth" value=""><input type="hidden" name="sg_p4_wpa" value=""><input type="hidden" name="sg_p4_crypto" value=""><input type="hidden" name="sg_p4_psk" value=""><input type="hidden" name="sg_p4_ch" value="">
++    <!-- saved values, read by the page script -->
++    <input type="hidden" id="v1_ssid" value="<% nvram_char_to_ascii("", "sg_p1_ssid"); %>"><input type="hidden" id="v1_psk" value="<% nvram_char_to_ascii("", "sg_p1_psk"); %>"><input type="hidden" id="v1_auth" value="<% nvram_get_x("", "sg_p1_auth"); %>"><input type="hidden" id="v1_wpa" value="<% nvram_get_x("", "sg_p1_wpa"); %>"><input type="hidden" id="v1_crypto" value="<% nvram_get_x("", "sg_p1_crypto"); %>"><input type="hidden" id="v1_ch" value="<% nvram_get_x("", "sg_p1_ch"); %>">
++    <input type="hidden" id="v2_ssid" value="<% nvram_char_to_ascii("", "sg_p2_ssid"); %>"><input type="hidden" id="v2_psk" value="<% nvram_char_to_ascii("", "sg_p2_psk"); %>"><input type="hidden" id="v2_auth" value="<% nvram_get_x("", "sg_p2_auth"); %>"><input type="hidden" id="v2_wpa" value="<% nvram_get_x("", "sg_p2_wpa"); %>"><input type="hidden" id="v2_crypto" value="<% nvram_get_x("", "sg_p2_crypto"); %>"><input type="hidden" id="v2_ch" value="<% nvram_get_x("", "sg_p2_ch"); %>">
++    <input type="hidden" id="v3_ssid" value="<% nvram_char_to_ascii("", "sg_p3_ssid"); %>"><input type="hidden" id="v3_psk" value="<% nvram_char_to_ascii("", "sg_p3_psk"); %>"><input type="hidden" id="v3_auth" value="<% nvram_get_x("", "sg_p3_auth"); %>"><input type="hidden" id="v3_wpa" value="<% nvram_get_x("", "sg_p3_wpa"); %>"><input type="hidden" id="v3_crypto" value="<% nvram_get_x("", "sg_p3_crypto"); %>"><input type="hidden" id="v3_ch" value="<% nvram_get_x("", "sg_p3_ch"); %>">
++    <input type="hidden" id="v4_ssid" value="<% nvram_char_to_ascii("", "sg_p4_ssid"); %>"><input type="hidden" id="v4_psk" value="<% nvram_char_to_ascii("", "sg_p4_psk"); %>"><input type="hidden" id="v4_auth" value="<% nvram_get_x("", "sg_p4_auth"); %>"><input type="hidden" id="v4_wpa" value="<% nvram_get_x("", "sg_p4_wpa"); %>"><input type="hidden" id="v4_crypto" value="<% nvram_get_x("", "sg_p4_crypto"); %>"><input type="hidden" id="v4_ch" value="<% nvram_get_x("", "sg_p4_ch"); %>">
++    <input type="hidden" id="cur_ssid" value="<% nvram_char_to_ascii("", "rt_sta_ssid"); %>"><input type="hidden" id="cur_psk" value="<% nvram_char_to_ascii("", "rt_sta_wpa_psk"); %>"><input type="hidden" id="cur_auth" value="<% nvram_get_x("", "rt_sta_auth_mode"); %>"><input type="hidden" id="cur_wpa" value="<% nvram_get_x("", "rt_sta_wpa_mode"); %>"><input type="hidden" id="cur_crypto" value="<% nvram_get_x("", "rt_sta_crypto"); %>"><input type="hidden" id="cur_ch" value="<% nvram_get_x("", "rt_channel"); %>">
++
++    <div class="container-fluid">
++        <div class="row-fluid">
++            <div class="span3">
++                <div class="well sidebar-nav side_nav" style="padding: 0px;">
++                    <ul id="mainMenu" class="clearfix"></ul>
++                    <ul class="clearfix">
++                        <li>
++                            <div id="subMenu" class="accordion"></div>
++                        </li>
++                    </ul>
++                </div>
++            </div>
++
++            <div class="span9">
++                <div class="row-fluid">
++                    <div class="span12">
++                        <div class="box well grad_colour_dark_blue">
++                            <h2 class="box_head round_top"><#menu5_1#> - <#LG_tab#></h2>
++                            <div class="round_bottom">
++                                <div class="row-fluid">
++                                    <div id="tabMenu" class="submenuBlock"></div>
++                                    <div class="alert alert-info" style="margin: 10px;">Ping alone cannot show a slow Wi-Fi link. The router measures real download speed with a short test and counts all traffic on the WAN, so other devices using the internet do not give a false "slow". If the speed is under your minimum <b>twice in a row</b>, it is logged with the likely reason. With <b>Auto-switch</b> on, the router also switches to one of the saved Wi-Fi networks below. It keeps the new Wi-Fi only if it works and is faster, otherwise it goes back to the old one.</div>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">Link status</th></tr>
++                                        <tr><th width="40%">Link</th><td id="lg_state">-</td></tr>
++                                        <tr><th>Last speed test</th><td id="lg_speed">-</td></tr>
++                                        <tr><th>Ping &middot; packet loss</th><td id="lg_ping">-</td></tr>
++                                        <tr><th>Uplink Wi-Fi</th><td id="lg_wifi">-</td></tr>
++                                        <tr><th>Last switch</th><td id="lg_sw">-</td></tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">Settings</th></tr>
++                                        <tr>
++                                            <th width="40%">Watch the link speed?</th>
++                                            <td>
++                                                <select name="sg_enable" class="input">
++                                                    <option value="1" <% nvram_match_x("", "sg_enable", "1", "selected"); %>>Yes</option>
++                                                    <option value="0" <% nvram_match_x("", "sg_enable", "0", "selected"); %>>No</option>
++                                                </select>
++                                            </td>
++                                        </tr>
++                                        <tr>
++                                            <th>Auto-switch to a backup Wi-Fi?</th>
++                                            <td>
++                                                <select name="sg_switch" class="input">
++                                                    <option value="0" <% nvram_match_x("", "sg_switch", "0", "selected"); %>>No, only log it</option>
++                                                    <option value="1" <% nvram_match_x("", "sg_switch", "1", "selected"); %>>Yes</option>
++                                                </select>
++                                            </td>
++                                        </tr>
++                                        <tr>
++                                            <th>Slow when under (MB/s)</th>
++                                            <td><input type="text" id="min_mb" class="input" style="width: 70px;" maxlength="6" value="1.0"/> <span style="color:#888;">1 MB/s = 8 Mbit/s</span></td>
++                                        </tr>
++                                        <tr>
++                                            <th>Routine test every (minutes)</th>
++                                            <td><input type="text" name="sg_interval" class="input" style="width: 70px;" maxlength="4" value="<% nvram_get_x("", "sg_interval"); %>"/> <span style="color:#888;">each test downloads about 5 to 10 MB</span></td>
++                                        </tr>
++                                        <tr>
++                                            <th>Test server</th>
++                                            <td>
++                                                <select id="url_preset" class="input" style="width: 330px;" onchange="preset_changed();">
++                                                    <option value="">Default (CacheFly CDN, then Tele2 as backup)</option>
++                                                    <option value="cachefly">CacheFly CDN (worldwide)</option>
++                                                    <option value="tele2">Tele2 (Sweden)</option>
++                                                    <option value="ovh">OVH (France)</option>
++                                                    <option value="tbb">ThinkBroadband (UK)</option>
++                                                    <option value="custom">Custom (type below)</option>
++                                                </select><br>
++                                                <input type="text" name="sg_url" class="input" style="width: 320px; margin-top: 4px;" maxlength="200" value="<% nvram_get_x("", "sg_url"); %>" placeholder="http://... (plain http, a big file)"/>
++                                                <div style="color:#888; margin-top:4px;">Plain http only (the router has no HTTPS). The router stops after 6 seconds, so only 5 to 10 MB are used.</div>
++                                            </td>
++                                        </tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="5" style="background-color: #333333;">Saved backup Wi-Fi networks (the first one that is in range and works is used)</th></tr>
++                                        <tr><th>Wi-Fi name</th><th>Security</th><th>Password</th><th>Channel</th><th></th></tr>
++                                        <tr id="row1"><td style="white-space:nowrap;"><input type="text" id="p1_ssid" class="input" style="width:130px;" maxlength="32"/> <input type="button" class="btn btn-mini" value="Scan" onclick="scan_for(1);"/></td><td><select id="p1_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p1_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p1_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(1);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(1);"/></td></tr>
++                                        <tr id="row2"><td style="white-space:nowrap;"><input type="text" id="p2_ssid" class="input" style="width:130px;" maxlength="32"/> <input type="button" class="btn btn-mini" value="Scan" onclick="scan_for(2);"/></td><td><select id="p2_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p2_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p2_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(2);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(2);"/></td></tr>
++                                        <tr id="row3"><td style="white-space:nowrap;"><input type="text" id="p3_ssid" class="input" style="width:130px;" maxlength="32"/> <input type="button" class="btn btn-mini" value="Scan" onclick="scan_for(3);"/></td><td><select id="p3_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p3_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p3_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(3);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(3);"/></td></tr>
++                                        <tr id="row4"><td style="white-space:nowrap;"><input type="text" id="p4_ssid" class="input" style="width:130px;" maxlength="32"/> <input type="button" class="btn btn-mini" value="Scan" onclick="scan_for(4);"/></td><td><select id="p4_sec" class="input" style="width:150px;"><option value="wpa2aes">WPA2-PSK (AES)</option><option value="wpa2tkip">WPA2-PSK (TKIP)</option><option value="wpatkip">WPA-PSK (TKIP)</option><option value="open">Open (no password)</option></select></td><td><input type="text" id="p4_psk" class="input" style="width:140px;" maxlength="64" autocomplete="off"/></td><td><input type="text" id="p4_ch" class="input" style="width:40px;" maxlength="2" placeholder="auto"/></td><td style="white-space:nowrap;"><input type="button" class="btn btn-mini" value="Use current" onclick="use_current(4);"/> <input type="button" class="btn btn-mini" value="Clear" onclick="clear_row(4);"/></td></tr>
++                                    </table>
++
++                                    <table class="table">
++                                        <tr>
++                                            <td style="border: 0 none;">
++                                                <center>
++                                                    <input type="button" class="btn btn-primary" style="width: 219px" onclick="applyRule();" value="<#CTL_apply#>"/>
++                                                    <input type="button" class="btn" style="width: 160px; margin-left: 10px;" onclick="testNow();" value="Save and test now"/>
++                                                </center>
++                                            </td>
++                                        </tr>
++                                    </table>
++
++                                    <table width="100%" cellpadding="4" cellspacing="0" class="table">
++                                        <tr><th colspan="2" style="background-color: #333333;">What happened (newest first)</th></tr>
++                                        <tbody id="lg_events"></tbody>
++                                    </table>
++                                </div>
++                            </div>
++                        </div>
++                    </div>
++                </div>
++            </div>
++        </div>
++    </div>
++
++    </form>
++
++    <div id="footer"></div>
++</div>
++</body>
++</html>
